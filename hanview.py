@@ -1,0 +1,954 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+hanview - 한글 텍스트 뷰어 및 소설 독서기
+Linux / Windows 크로스 플랫폼 지원
+"""
+
+import os
+import sys
+import json
+import re
+import platform
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, font, colorchooser
+
+APP_NAME = "hanview"
+APP_TITLE = "한글 텍스트 뷰어 (hanview)"
+VERSION = "1.0.0"
+
+# 지원하는 한글 인코딩 목록
+ENCODINGS = [
+    ("자동 감지 (Auto)", "auto"),
+    ("UTF-8", "utf-8"),
+    ("CP949 / EUC-KR (확장완성형)", "cp949"),
+    ("조합형 (Johab)", "johab"),
+    ("ISO-2022-KR", "iso2022_kr"),
+    ("UTF-16 LE", "utf-16-le"),
+    ("UTF-16 BE", "utf-16-be"),
+    ("ASCII", "ascii")
+]
+
+# ----------------------------------------------------------------------
+# 1. 설정 및 위치 데이터 관리 경로
+# ----------------------------------------------------------------------
+def get_config_dir():
+    """OS에 적합한 설정 저장 디렉터리 경로 반환"""
+    if platform.system() == "Windows":
+        base = os.environ.get("APPDATA", os.path.expanduser("~"))
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    path = os.path.join(base, "hanview")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+CONFIG_FILE = os.path.join(get_config_dir(), "config.json")
+POSITIONS_FILE = os.path.join(get_config_dir(), "positions.json")
+
+# ----------------------------------------------------------------------
+# 2. 인코딩 자동 감지 엔진
+# ----------------------------------------------------------------------
+def detect_encoding(raw_bytes: bytes) -> str:
+    """
+    바이트 데이터에서 한글 텍스트 인코딩을 자동 감지합니다.
+    BOM 검사 -> ISO-2022-KR 시그니처 -> UTF-8 엄격 검증 -> 완성형/조합형 한글 점수 채점
+    """
+    if not raw_bytes:
+        return "utf-8"
+
+    # 1. BOM (Byte Order Mark) 검사
+    if raw_bytes.startswith(b'\xef\xbb\xbf'):
+        return "utf-8-sig"
+    if raw_bytes.startswith(b'\xff\xfe\x00\x00'):
+        return "utf-32-le"
+    if raw_bytes.startswith(b'\x00\x00\xfe\xff'):
+        return "utf-32-be"
+    if raw_bytes.startswith(b'\xff\xfe'):
+        return "utf-16-le"
+    if raw_bytes.startswith(b'\xfe\xff'):
+        return "utf-16-be"
+
+    # 2. ISO-2022-KR 이스케이프 시그니처 (ESC $ ) C)
+    if b'\x1b$)C' in raw_bytes[:1024] or b'\x1b$)C' in raw_bytes:
+        return "iso2022_kr"
+
+    # 3. 순수 ASCII 검사
+    if all(b <= 0x7F for b in raw_bytes[:4096]):
+        return "utf-8"
+
+    # 4. UTF-8 엄격 검증
+    # UTF-8 바이트 시퀀스 구조는 매우 엄격함. 무작위 CP949/조합형은 디코딩 에러 발생.
+    is_valid_utf8 = False
+    try:
+        decoded_utf8 = raw_bytes.decode('utf-8')
+        is_valid_utf8 = True
+        # UTF-8 성공 시, 한글 완성형이나 한글 깨짐이 없는지 확인
+        score_utf8 = score_text(decoded_utf8[:8192])
+        if score_utf8 > 0:
+            return "utf-8"
+    except UnicodeDecodeError:
+        is_valid_utf8 = False
+
+    # 5. 후보 인코딩별 디코딩 점수 계산
+    candidates = ["cp949", "johab", "iso2022_kr", "utf-16-le", "utf-16-be"]
+    if is_valid_utf8:
+        candidates.insert(0, "utf-8")
+
+    best_encoding = "cp949"
+    best_score = -999999
+
+    # 샘플링 (파일 전체 중 앞부분 32KB로 테스트)
+    sample_bytes = raw_bytes[:32768]
+
+    for enc in candidates:
+        try:
+            text = sample_bytes.decode(enc, errors='ignore')
+            score = score_text(text)
+            if score > best_score:
+                best_score = score
+                best_encoding = enc
+        except Exception:
+            continue
+
+    return best_encoding
+
+def score_text(text: str) -> int:
+    """
+    디코딩된 텍스트가 정상적인 한글/한국어 문장인지 채점합니다.
+    """
+    score = 0
+    sample = text[:4096]
+    if not sample:
+        return -1000
+
+    for ch in sample:
+        code = ord(ch)
+        # 완성형 한글 (가 ~ 힣): 최고 점수
+        if 0xAC00 <= code <= 0xD7A3:
+            score += 10
+        # 한글 자모 및 호환 자모 (ㄱ ~ ㅣ)
+        elif 0x1100 <= code <= 0x11FF or 0x3130 <= code <= 0x318F:
+            score += 3
+        # 일반 ASCII 출력 가능한 문자, 공백, 줄바꿈
+        elif code in (9, 10, 13) or (0x20 <= code <= 0x7E):
+            score += 1
+        # 한자 (CJK Unified Ideographs)
+        elif 0x4E00 <= code <= 0x9FFF:
+            score += 2
+        # 사용자 정의 영역(PUA)이나 이상한 제어문자는 큰 감점 (잘못된 인코딩 시 자주 나타남)
+        elif 0xE000 <= code <= 0xF8FF or code < 0x20:
+            score -= 10
+        # 대체 문자 (FFFD)
+        elif code == 0xFFFD:
+            score -= 20
+        else:
+            score -= 1
+
+    return score
+
+
+# ----------------------------------------------------------------------
+# 3. 찾기 / 찾아바꾸기 대화상자
+# ----------------------------------------------------------------------
+class FindReplaceDialog(tk.Toplevel):
+    def __init__(self, parent, editor_text, mode="find"):
+        super().__init__(parent)
+        self.editor = editor_text
+        self.parent = parent
+        self.mode = mode
+        
+        self.title("찾기" if mode == "find" else "찾아 바꾸기")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        self.setup_ui()
+        self.center_window()
+
+    def setup_ui(self):
+        frame = ttk.Frame(self, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="찾을 내용:").grid(row=0, column=0, sticky=tk.W, pady=4)
+        self.find_entry = ttk.Entry(frame, width=30)
+        self.find_entry.grid(row=0, column=1, columnspan=2, sticky=tk.EW, pady=4, px=4 if False else 0)
+        self.find_entry.focus_set()
+
+        if self.mode == "replace":
+            ttk.Label(frame, text="바꿀 내용:").grid(row=1, column=0, sticky=tk.W, pady=4)
+            self.replace_entry = ttk.Entry(frame, width=30)
+            self.replace_entry.grid(row=1, column=1, columnspan=2, sticky=tk.EW, pady=4)
+
+        # 옵션
+        self.var_case = tk.BooleanVar(value=False)
+        self.chk_case = ttk.Checkbutton(frame, text="대소문자 구분", variable=self.var_case)
+        row_opt = 2 if self.mode == "replace" else 1
+        self.chk_case.grid(row=row_opt, column=0, columnspan=2, sticky=tk.W, pady=4)
+
+        # 버튼들
+        btn_frame = ttk.Frame(frame)
+        btn_frame.grid(row=row_opt + 1, column=0, columnspan=3, pady=8, sticky=tk.E)
+
+        if self.mode == "find":
+            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next).pack(side=tk.LEFT, px=2 if False else 0, padx=2)
+            ttk.Button(btn_frame, text="이전 찾기", command=self.find_prev).pack(side=tk.LEFT, padx=2)
+        else:
+            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next).pack(side=tk.LEFT, padx=2)
+            ttk.Button(btn_frame, text="바꾸기", command=self.replace_one).pack(side=tk.LEFT, padx=2)
+            ttk.Button(btn_frame, text="모두 바꾸기", command=self.replace_all).pack(side=tk.LEFT, padx=2)
+
+        ttk.Button(btn_frame, text="닫기", command=self.destroy).pack(side=tk.LEFT, padx=2)
+
+        self.bind("<Return>", lambda e: self.find_next())
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'+{x}+{y}')
+
+    def get_search_text(self):
+        return self.find_entry.get()
+
+    def find_next(self):
+        target = self.get_search_text()
+        if not target:
+            return
+        nocase = not self.var_case.get()
+        idx = self.editor.search(target, tk.INSERT, stopindex=tk.END, nocase=nocase)
+        if not idx:
+            # 문서 처음부터 재검색 (순환)
+            idx = self.editor.search(target, "1.0", stopindex=tk.INSERT, nocase=nocase)
+        
+        if idx:
+            end_idx = f"{idx}+{len(target)}c"
+            self.editor.tag_remove("search_highlight", "1.0", tk.END)
+            self.editor.tag_add("search_highlight", idx, end_idx)
+            self.editor.tag_config("search_highlight", background="#FFE066", foreground="#000000")
+            self.editor.mark_set(tk.INSERT, end_idx)
+            self.editor.see(idx)
+        else:
+            messagebox.showinfo("찾기", f"'{target}'을(를) 찾을 수 없습니다.", parent=self)
+
+    def find_prev(self):
+        target = self.get_search_text()
+        if not target:
+            return
+        nocase = not self.var_case.get()
+        idx = self.editor.search(target, tk.INSERT, stopindex="1.0", backwards=True, nocase=nocase)
+        if not idx:
+            idx = self.editor.search(target, tk.END, stopindex=tk.INSERT, backwards=True, nocase=nocase)
+        
+        if idx:
+            end_idx = f"{idx}+{len(target)}c"
+            self.editor.tag_remove("search_highlight", "1.0", tk.END)
+            self.editor.tag_add("search_highlight", idx, end_idx)
+            self.editor.tag_config("search_highlight", background="#FFE066", foreground="#000000")
+            self.editor.mark_set(tk.INSERT, idx)
+            self.editor.see(idx)
+        else:
+            messagebox.showinfo("찾기", f"'{target}'을(를) 찾을 수 없습니다.", parent=self)
+
+    def replace_one(self):
+        target = self.get_search_text()
+        replacement = self.replace_entry.get()
+        if not target:
+            return
+        sel = self.editor.tag_ranges(tk.SEL)
+        if sel:
+            selected_text = self.editor.get(sel[0], sel[1])
+            if (self.var_case.get() and selected_text == target) or \
+               (not self.var_case.get() and selected_text.lower() == target.lower()):
+                self.editor.delete(sel[0], sel[1])
+                self.editor.insert(sel[0], replacement)
+        self.find_next()
+
+    def replace_all(self):
+        target = self.get_search_text()
+        replacement = self.replace_entry.get()
+        if not target:
+            return
+        nocase = not self.var_case.get()
+        count = 0
+        self.editor.tag_remove("search_highlight", "1.0", tk.END)
+        
+        idx = "1.0"
+        while True:
+            idx = self.editor.search(target, idx, stopindex=tk.END, nocase=nocase)
+            if not idx:
+                break
+            end_idx = f"{idx}+{len(target)}c"
+            self.editor.delete(idx, end_idx)
+            self.editor.insert(idx, replacement)
+            idx = f"{idx}+{len(replacement)}c"
+            count += 1
+            
+        messagebox.showinfo("찾아 바꾸기", f"총 {count}개의 항목을 바꿨습니다.", parent=self)
+
+
+# ----------------------------------------------------------------------
+# 4. 설정 대화상자
+# ----------------------------------------------------------------------
+class SettingsDialog(tk.Toplevel):
+    def __init__(self, parent, current_config, apply_callback):
+        super().__init__(parent)
+        self.parent = parent
+        self.config = dict(current_config)
+        self.apply_callback = apply_callback
+
+        self.title("설정 (Font & Color)")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        self.setup_ui()
+        self.center_window()
+
+    def setup_ui(self):
+        frame = ttk.Frame(self, padding=16)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        # 폰트 선택
+        ttk.Label(frame, text="글꼴 (Font):").grid(row=0, column=0, sticky=tk.W, pady=6)
+        available_fonts = sorted(list(set(font.families())))
+        # 대표 한글 폰트 상단 배치
+        korean_preferred = ["나눔고딕", "NanumGothic", "맑은 고딕", "Malgun Gothic", "Noto Sans CJK KR", "굴림", "Batang"]
+        for kf in reversed(korean_preferred):
+            if kf in available_fonts:
+                available_fonts.remove(kf)
+                available_fonts.insert(0, kf)
+
+        self.font_cb = ttk.Combobox(frame, values=available_fonts, width=24, state="readonly")
+        curr_font = self.config.get("font_family", "NanumGothic")
+        if curr_font in available_fonts:
+            self.font_cb.set(curr_font)
+        else:
+            self.font_cb.set(available_fonts[0] if available_fonts else "Sans")
+        self.font_cb.grid(row=0, column=1, columnspan=2, sticky=tk.W, pady=6)
+
+        # 글자 크기
+        ttk.Label(frame, text="글자 크기:").grid(row=1, column=0, sticky=tk.W, pady=6)
+        self.size_sp = ttk.Spinbox(frame, from_=8, to=72, width=8)
+        self.size_sp.set(self.config.get("font_size", 13))
+        self.size_sp.grid(row=1, column=1, sticky=tk.W, pady=6)
+
+        # 줄 간격
+        ttk.Label(frame, text="줄 간격 (Spacing):").grid(row=2, column=0, sticky=tk.W, pady=6)
+        self.spacing_sp = ttk.Spinbox(frame, from_=0, to=30, width=8)
+        self.spacing_sp.set(self.config.get("line_spacing", 4))
+        self.spacing_sp.grid(row=2, column=1, sticky=tk.W, pady=6)
+
+        # 색상 설정 버튼들
+        ttk.Label(frame, text="배경 색상:").grid(row=3, column=0, sticky=tk.W, pady=6)
+        self.bg_btn = tk.Button(frame, text="   ", bg=self.config.get("bg_color", "#FAF9F5"), 
+                                command=self.choose_bg, width=8, relief="ridge")
+        self.bg_btn.grid(row=3, column=1, sticky=tk.W, pady=6)
+
+        ttk.Label(frame, text="글자 색상:").grid(row=4, column=0, sticky=tk.W, pady=6)
+        self.fg_btn = tk.Button(frame, text="   ", bg=self.config.get("fg_color", "#1F1F1F"), 
+                                command=self.choose_fg, width=8, relief="ridge")
+        self.fg_btn.grid(row=4, column=1, sticky=tk.W, pady=6)
+
+        # 하단 버튼
+        btn_frame = ttk.Frame(frame)
+        btn_frame.grid(row=5, column=0, columnspan=3, pady=12, sticky=tk.E)
+
+        ttk.Button(btn_frame, text="확인", command=self.on_ok).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_frame, text="취소", command=self.destroy).pack(side=tk.LEFT, padx=4)
+
+    def choose_bg(self):
+        color = colorchooser.askcolor(initialcolor=self.config.get("bg_color", "#FAF9F5"), title="배경색 선택")
+        if color[1]:
+            self.config["bg_color"] = color[1]
+            self.bg_btn.config(bg=color[1])
+
+    def choose_fg(self):
+        color = colorchooser.askcolor(initialcolor=self.config.get("fg_color", "#1F1F1F"), title="글자색 선택")
+        if color[1]:
+            self.config["fg_color"] = color[1]
+            self.fg_btn.config(bg=color[1])
+
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'+{x}+{y}')
+
+    def on_ok(self):
+        try:
+            self.config["font_family"] = self.font_cb.get()
+            self.config["font_size"] = int(self.size_sp.get())
+            self.config["line_spacing"] = int(self.spacing_sp.get())
+            self.apply_callback(self.config)
+            self.destroy()
+        except ValueError:
+            messagebox.showerror("오류", "올바른 숫자 값을 입력해주세요.", parent=self)
+
+
+# ----------------------------------------------------------------------
+# 5. 메인 애플리케이션 클래스
+# ----------------------------------------------------------------------
+class HanViewApp(tk.Tk):
+    def __init__(self, initial_file=None):
+        super().__init__()
+        self.title(APP_TITLE)
+        self.geometry("900dialog" if False else "900x700")
+
+        self.current_filepath = None
+        self.current_encoding = "utf-8"
+        self.is_modified = False
+        self.edit_mode = False  # 기본: 읽기 전용 모드
+
+        self.positions = self.load_positions()
+        self.config_data = self.load_config()
+
+        self.setup_ui()
+        self.apply_theme()
+
+        # 최근 파일 메뉴 갱신
+        self.update_recent_menu()
+
+        # 인자 전달 시 해당 파일 오픈
+        if initial_file and os.path.isfile(initial_file):
+            self.open_file(initial_file)
+
+        # 위치 자동 저장 타이머 (10초 주기)
+        self.after(10000, self.periodic_save_position)
+
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def load_config(self):
+        default_config = {
+            "font_family": "NanumGothic" if platform.system() != "Windows" else "Malgun Gothic",
+            "font_size": 13,
+            "line_spacing": 4,
+            "bg_color": "#FAF9F5",
+            "fg_color": "#1F1F1F",
+            "night_mode": False,
+            "recent_files": []
+        }
+        if os.path.isfile(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                    default_config.update(saved)
+            except Exception:
+                pass
+        return default_config
+
+    def save_config(self):
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.config_data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def load_positions(self):
+        if os.path.isfile(POSITIONS_FILE):
+            try:
+                with open(POSITIONS_FILE, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {}
+
+    def save_positions(self):
+        try:
+            with open(POSITIONS_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.positions, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def setup_ui(self):
+        # 1. 메뉴바
+        self.menubar = tk.Menu(self)
+        self.config(menu=self.menubar)
+
+        # 파일 메뉴
+        self.file_menu = tk.Menu(self.menubar, tearoff=0)
+        self.file_menu.add_command(label="파일 열기... (Ctrl+O)", command=self.cmd_open)
+        
+        self.recent_menu = tk.Menu(self.file_menu, tearoff=0)
+        self.file_menu.add_cascade(label="최근 파일", menu=self.recent_menu)
+        
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label="저장 (Ctrl+S)", command=self.cmd_save)
+        self.file_menu.add_command(label="다른 이름으로 저장... (Ctrl+Shift+S)", command=self.cmd_save_as)
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label="종료 (Alt+F4)", command=self.on_close)
+        self.menubar.add_cascade(label="파일", menu=self.file_menu)
+
+        # 편집 메뉴
+        self.edit_menu = tk.Menu(self.menubar, tearoff=0)
+        self.var_edit_mode = tk.BooleanVar(value=False)
+        self.edit_menu.add_checkbutton(label="편집 모드 전환 (Ctrl+E)", variable=self.var_edit_mode, command=self.toggle_edit_mode)
+        self.edit_menu.add_separator()
+        self.edit_menu.add_command(label="실행 취소 (Ctrl+Z)", command=lambda: self.editor.edit_undo() if self.edit_mode else None)
+        self.edit_menu.add_command(label="다시 실행 (Ctrl+Y)", command=lambda: self.editor.edit_redo() if self.edit_mode else None)
+        self.edit_menu.add_separator()
+        self.edit_menu.add_command(label="찾기... (Ctrl+F)", command=self.cmd_find)
+        self.edit_menu.add_command(label="찾아 바꾸기... (Ctrl+H)", command=self.cmd_replace)
+        self.menubar.add_cascade(label="편집", menu=self.edit_menu)
+
+        # 보기 메뉴
+        self.view_menu = tk.Menu(self.menubar, tearoff=0)
+        self.view_menu.add_command(label="글꼴 및 색상 설정... (Ctrl+,)", command=self.cmd_settings)
+        self.var_night = tk.BooleanVar(value=self.config_data.get("night_mode", False))
+        self.view_menu.add_checkbutton(label="야간 모드 (Ctrl+N)", variable=self.var_night, command=self.toggle_night_mode)
+        self.view_menu.add_separator()
+        self.view_menu.add_command(label="글자 확대 (Ctrl++)", command=lambda: self.zoom_font(1))
+        self.view_menu.add_command(label="글자 축소 (Ctrl+-)", command=lambda: self.zoom_font(-1))
+        self.view_menu.add_command(label="글자 크기 초기화 (Ctrl+0)", command=self.reset_font_zoom)
+        self.view_menu.add_separator()
+
+        # 인코딩 변경 Submenu
+        self.enc_menu = tk.Menu(self.view_menu, tearoff=0)
+        self.var_enc = tk.StringVar(value="auto")
+        for label, enc_code in ENCODINGS:
+            self.enc_menu.add_radiobutton(label=label, value=enc_code, variable=self.var_enc, 
+                                          command=lambda e=enc_code: self.change_encoding(e))
+        self.view_menu.add_cascade(label="인코딩 변경하여 다시 열기", menu=self.enc_menu)
+
+        self.menubar.add_cascade(label="보기", menu=self.view_menu)
+
+        # 도움말 메뉴
+        self.help_menu = tk.Menu(self.menubar, tearoff=0)
+        self.help_menu.add_command(label="정보 (F1)", command=self.show_about)
+        self.menubar.add_cascade(label="도움말", menu=self.help_menu)
+
+        # 2. 메인 텍스트 프레임 & 스크롤바
+        main_frame = ttk.Frame(self)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        self.scrollbar = ttk.Scrollbar(main_frame, orient=tk.VERTICAL)
+        self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.editor = tk.Text(
+            main_frame,
+            wrap=tk.WORD,
+            undo=True,
+            autoseparators=True,
+            yscrollcommand=self.scrollbar.set,
+            bd=0,
+            padx=16,
+            pady=16,
+            highlightthickness=0
+        )
+        self.editor.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.scrollbar.config(command=self.editor.yview)
+
+        # 기본 상태: 읽기 전용
+        self.set_editor_state(read_only=True)
+
+        # 3. 상태바
+        self.statusbar = ttk.Frame(self, padding=(8, 4))
+        self.statusbar.pack(fill=tk.X, side=tk.BOTTOM)
+
+        self.lbl_mode = ttk.Label(self.statusbar, text="[읽기 전용]", font=("Sans", 9, "bold"))
+        self.lbl_mode.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.lbl_filepath = ttk.Label(self.statusbar, text="파일 없음", relief=tk.SUNKEN, anchor=tk.W, padding=(4, 2))
+        self.lbl_filepath.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+
+        self.btn_encoding = ttk.Button(self.statusbar, text="인코딩: -", command=self.popup_encoding_menu)
+        self.btn_encoding.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.lbl_pos = ttk.Label(self.statusbar, text="1줄, 1열 | 0%")
+        self.lbl_pos.pack(side=tk.RIGHT)
+
+        # 단축키 및 이벤트 바인딩
+        self.bind_events()
+
+    def set_editor_state(self, read_only: bool):
+        self.edit_mode = not read_only
+        self.var_edit_mode.set(self.edit_mode)
+        if read_only:
+            self.editor.config(state=tk.DISABLED)
+            if hasattr(self, "lbl_mode"):
+                self.lbl_mode.config(text="[읽기 전용]", foreground="#555555")
+        else:
+            self.editor.config(state=tk.NORMAL)
+            if hasattr(self, "lbl_mode"):
+                self.lbl_mode.config(text="[편집 모드]", foreground="#007ACC")
+
+    def toggle_edit_mode(self):
+        new_state = not self.edit_mode
+        self.set_editor_state(read_only=not new_state)
+
+    def bind_events(self):
+        self.bind("<Control-o>", lambda e: self.cmd_open())
+        self.bind("<Control-O>", lambda e: self.cmd_open())
+        self.bind("<Control-s>", lambda e: self.cmd_save())
+        self.bind("<Control-S>", lambda e: self.cmd_save_as())
+        self.bind("<Control-e>", lambda e: self.toggle_edit_mode())
+        self.bind("<Control-E>", lambda e: self.toggle_edit_mode())
+        self.bind("<Control-f>", lambda e: self.cmd_find())
+        self.bind("<Control-F>", lambda e: self.cmd_find())
+        self.bind("<Control-h>", lambda e: self.cmd_replace())
+        self.bind("<Control-H>", lambda e: self.cmd_replace())
+        self.bind("<Control-n>", lambda e: self.toggle_night_mode())
+        self.bind("<Control-N>", lambda e: self.toggle_night_mode())
+        self.bind("<Control-comma>", lambda e: self.cmd_settings())
+        self.bind("<F1>", lambda e: self.show_about())
+
+        # Zoom
+        self.bind("<Control-plus>", lambda e: self.zoom_font(1))
+        self.bind("<Control-equal>", lambda e: self.zoom_font(1))
+        self.bind("<Control-minus>", lambda e: self.zoom_font(-1))
+        self.bind("<Control-0>", lambda e: self.reset_font_zoom())
+
+        # 마우스 휠 줌 (Ctrl + Wheel)
+        self.editor.bind("<Control-MouseWheel>", self.on_mousewheel_zoom)
+        # Linux 지원 (Button-4 / Button-5)
+        self.editor.bind("<Control-Button-4>", lambda e: self.zoom_font(1))
+        self.editor.bind("<Control-Button-5>", lambda e: self.zoom_font(-1))
+
+        # 위치 상태바 업데이트 및 변경사항 감지
+        self.editor.bind("<KeyRelease>", self.on_editor_activity)
+        self.editor.bind("<ButtonRelease>", self.on_editor_activity)
+        self.editor.bind("<<Scroll>>", self.on_editor_activity)
+
+    def on_mousewheel_zoom(self, event):
+        if event.delta > 0:
+            self.zoom_font(1)
+        else:
+            self.zoom_font(-1)
+        return "break"
+
+    def apply_theme(self):
+        cfg = self.config_data
+        font_family = cfg.get("font_family", "NanumGothic")
+        font_size = cfg.get("font_size", 13)
+        line_spacing = cfg.get("line_spacing", 4)
+        is_night = cfg.get("night_mode", False)
+
+        if is_night:
+            bg = "#1E1E1E"
+            fg = "#D4D4D4"
+            select_bg = "#264F78"
+            select_fg = "#FFFFFF"
+            insert_bg = "#FFFFFF"
+        else:
+            bg = cfg.get("bg_color", "#FAF9F5")
+            fg = cfg.get("fg_color", "#1F1F1F")
+            select_bg = "#B5D6FD"
+            select_fg = "#000000"
+            insert_bg = "#000000"
+
+        editor_font = font.Font(family=font_family, size=font_size)
+        self.editor.config(
+            font=editor_font,
+            bg=bg,
+            fg=fg,
+            selectbackground=select_bg,
+            selectforeground=select_fg,
+            insertbackground=insert_bg,
+            spacing1=line_spacing // 2,
+            spacing3=line_spacing // 2
+        )
+
+    def toggle_night_mode(self):
+        new_mode = not self.config_data.get("night_mode", False)
+        self.config_data["night_mode"] = new_mode
+        self.var_night.set(new_mode)
+        self.apply_theme()
+        self.save_config()
+
+    def zoom_font(self, delta):
+        curr_size = self.config_data.get("font_size", 13)
+        new_size = max(8, min(72, curr_size + delta))
+        self.config_data["font_size"] = new_size
+        self.apply_theme()
+        self.save_config()
+
+    def reset_font_zoom(self):
+        self.config_data["font_size"] = 13
+        self.apply_theme()
+        self.save_config()
+
+    def cmd_settings(self):
+        SettingsDialog(self, self.config_data, self.on_settings_applied)
+
+    def on_settings_applied(self, new_config):
+        self.config_data.update(new_config)
+        self.apply_theme()
+        self.save_config()
+
+    def popup_encoding_menu(self):
+        self.enc_menu.post(self.btn_encoding.winfo_rootx(), self.btn_encoding.winfo_rooty() + self.btn_encoding.winfo_height())
+
+    def add_recent_file(self, filepath):
+        recents = self.config_data.get("recent_files", [])
+        abspath = os.path.abspath(filepath)
+        if abspath in recents:
+            recents.remove(abspath)
+        recents.insert(0, abspath)
+        self.config_data["recent_files"] = recents[:10]  # 최대 10개
+        self.save_config()
+        self.update_recent_menu()
+
+    def update_recent_menu(self):
+        self.recent_menu.delete(0, tk.END)
+        recents = self.config_data.get("recent_files", [])
+        if not recents:
+            self.recent_menu.add_command(label="(없음)", state=tk.DISABLED)
+            return
+
+        for path in recents:
+            if os.path.exists(path):
+                self.recent_menu.add_command(
+                    label=path,
+                    command=lambda p=path: self.open_file(p)
+                )
+
+    # ------------------------------------------------------------------
+    # 파일 열기 & 자동 인코딩 감지 & 위치 복원
+    # ------------------------------------------------------------------
+    def cmd_open(self):
+        if not self.check_modified_save_prompt():
+            return
+
+        filetypes = [
+            ("텍스트 파일", "*.txt *.log *.text *.md *.csv"),
+            ("모든 파일", "*.*")
+        ]
+        filepath = filedialog.askopenfilename(filetypes=filetypes, title="텍스트 파일 열기")
+        if filepath:
+            self.open_file(filepath)
+
+    def open_file(self, filepath: str, forced_encoding: str = None):
+        if not os.path.isfile(filepath):
+            messagebox.showerror("오류", f"파일을 찾을 수 없습니다:\n{filepath}")
+            return
+
+        try:
+            with open(filepath, "rb") as f:
+                raw_bytes = f.read()
+        except Exception as e:
+            messagebox.showerror("오류", f"파일을 읽는 중 오류가 발생했습니다:\n{e}")
+            return
+
+        # 인코딩 결정
+        if forced_encoding and forced_encoding != "auto":
+            enc = forced_encoding
+        else:
+            enc = detect_encoding(raw_bytes)
+
+        # 디코딩 시도
+        try:
+            content = raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            # 지정 또는 감지된 인코딩 실패 시 fallback (CP949 -> UTF-8 errors ignore)
+            try:
+                enc = "cp949"
+                content = raw_bytes.decode(enc, errors='replace')
+            except Exception:
+                enc = "utf-8"
+                content = raw_bytes.decode(enc, errors='replace')
+            messagebox.showwarning("인코딩 경고", f"인코딩 디코딩에 일부 문자가 손실되었습니다. (적용 인코딩: {enc})")
+
+        # 텍스트 에디터에 로드
+        self.set_editor_state(read_only=False)
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert("1.0", content)
+        self.editor.edit_reset()
+        self.is_modified = False
+
+        # 기본 모드: 읽기 전용 유지
+        self.set_editor_state(read_only=True)
+
+        self.current_filepath = os.path.abspath(filepath)
+        self.current_encoding = enc
+        self.var_enc.set(enc if enc in [e[1] for e in ENCODINGS] else "auto")
+
+        self.lbl_filepath.config(text=self.current_filepath)
+        self.btn_encoding.config(text=f"인코딩: {enc.upper()}")
+        self.title(f"{os.path.basename(filepath)} - {APP_TITLE}")
+
+        self.add_recent_file(self.current_filepath)
+
+        # 위치 복원 (이어읽기)
+        self.restore_position(self.current_filepath)
+
+    def restore_position(self, filepath):
+        pos_info = self.positions.get(filepath)
+        if not pos_info:
+            self.editor.see("1.0")
+            self.update_status_position()
+            return
+
+        saved_index = pos_info.get("index", "1.0")
+        line = pos_info.get("line", 1)
+        ratio = pos_info.get("ratio", 0.0)
+
+        # 해당 위치로 이동
+        try:
+            self.editor.mark_set(tk.INSERT, saved_index)
+            self.editor.see(saved_index)
+            pct = int(ratio * 100)
+            self.lbl_pos.config(text=f"{line}줄, 1열 | {pct}% (이어서 읽는 중)")
+        except Exception:
+            self.editor.see("1.0")
+
+    def save_current_position(self):
+        if not self.current_filepath:
+            return
+
+        try:
+            insert_idx = self.editor.index(tk.INSERT)
+            line_str, col_str = insert_idx.split('.')
+            line = int(line_str)
+
+            # 전체 줄 수 대비 비율 계산
+            total_lines_str = self.editor.index("end-1c").split('.')[0]
+            total_lines = max(1, int(total_lines_str))
+            ratio = round(line / total_lines, 4)
+
+            self.positions[self.current_filepath] = {
+                "line": line,
+                "index": insert_idx,
+                "ratio": ratio,
+                "mtime": int(os.path.getmtime(self.current_filepath)) if os.path.exists(self.current_filepath) else 0
+            }
+            self.save_positions()
+        except Exception:
+            pass
+
+    def periodic_save_position(self):
+        self.save_current_position()
+        self.after(10000, self.periodic_save_position)
+
+    def change_encoding(self, new_enc):
+        if not self.current_filepath:
+            return
+        if self.is_modified:
+            if not messagebox.askyesno("인코딩 변경", "수정된 내용이 있습니다. 저장하지 않고 다른 인코딩으로 다시 열겠습니까?"):
+                return
+        self.open_file(self.current_filepath, forced_encoding=new_enc)
+
+    # ------------------------------------------------------------------
+    # 저장 기능 (원래 인코딩 유지)
+    # ------------------------------------------------------------------
+    def cmd_save(self):
+        if not self.current_filepath:
+            self.cmd_save_as()
+            return
+        self.save_to_file(self.current_filepath, self.current_encoding)
+
+    def cmd_save_as(self):
+        filepath = filedialog.asksaveasfilename(
+            defaultextension=".txt",
+            filetypes=[("텍스트 파일", "*.txt"), ("모든 파일", "*.*")],
+            title="다른 이름으로 저장"
+        )
+        if filepath:
+            self.save_to_file(filepath, self.current_encoding)
+
+    def save_to_file(self, filepath, encoding):
+        content = self.editor.get("1.0", "end-1c")
+
+        try:
+            # 원래 인코딩으로 바이트 변환 시도
+            encoded_bytes = content.encode(encoding)
+        except UnicodeEncodeError as e:
+            # 인코딩이 표현 불가능한 문자(이모지 등) 포함 시 경고 후 UTF-8 전환 제안
+            msg = f"현재 인코딩({encoding})으로 저장할 수 없는 문자가 포함되어 있습니다.\nUTF-8 형식으로 저장하시겠습니까?"
+            if messagebox.askyesno("인코딩 저장 오류", msg):
+                encoding = "utf-8"
+                encoded_bytes = content.encode("utf-8")
+            else:
+                return
+
+        try:
+            with open(filepath, "wb") as f:
+                f.write(encoded_bytes)
+            
+            self.current_filepath = os.path.abspath(filepath)
+            self.current_encoding = encoding
+            self.is_modified = False
+            self.lbl_filepath.config(text=self.current_filepath)
+            self.btn_encoding.config(text=f"인코딩: {encoding.upper()}")
+            self.title(f"{os.path.basename(filepath)} - {APP_TITLE}")
+            self.save_current_position()
+            messagebox.showinfo("저장 완료", "파일이 성공적으로 저장되었습니다.")
+        except Exception as e:
+            messagebox.showerror("오류", f"파일 저장 중 오류가 발생했습니다:\n{e}")
+
+    def check_modified_save_prompt(self):
+        if self.is_modified:
+            resp = messagebox.askyesnocancel("수정사항 저장", "변경사항이 있습니다. 저장하시겠습니까?")
+            if resp is True:
+                self.cmd_save()
+                return True
+            elif resp is False:
+                return True
+            else:
+                return False
+        return True
+
+    # ------------------------------------------------------------------
+    # 이벤트 핸들러 & UI 상태 갱신
+    # ------------------------------------------------------------------
+    def on_editor_activity(self, event=None):
+        if self.edit_mode and self.editor.edit_modified():
+            self.is_modified = True
+            if self.current_filepath:
+                self.title(f"*{os.path.basename(self.current_filepath)} - {APP_TITLE}")
+
+        self.update_status_position()
+
+    def update_status_position(self):
+        try:
+            insert_idx = self.editor.index(tk.INSERT)
+            line_str, col_str = insert_idx.split('.')
+            line = int(line_str)
+            col = int(col_str) + 1
+
+            total_lines_str = self.editor.index("end-1c").split('.')[0]
+            total_lines = max(1, int(total_lines_str))
+            pct = int((line / total_lines) * 100)
+
+            self.lbl_pos.config(text=f"{line}줄, {col}열 | {pct}%")
+        except Exception:
+            pass
+
+    def cmd_find(self):
+        FindReplaceDialog(self, self.editor, mode="find")
+
+    def cmd_replace(self):
+        if not self.edit_mode:
+            self.set_editor_state(read_only=False)
+        FindReplaceDialog(self, self.editor, mode="replace")
+
+    def show_about(self):
+        info = f"{APP_TITLE} v{VERSION}\n\n" \
+               "리눅스 및 윈도우 환경을 지원하는 한글 텍스트 뷰어입니다.\n" \
+               "- CP949 / EUC-KR / 조합형 / UTF-8 / ISO-2022-KR 완벽 지원\n" \
+               "- 자동 인코딩 감지 및 이어읽기 위치 저장\n" \
+               "- 간단한 편집, 찾기/바꾸기, 야간 모드 제공\n\n" \
+               "Developer: hanview project"
+        messagebox.showinfo("프로그램 정보", info)
+
+    def on_close(self):
+        if self.check_modified_save_prompt():
+            self.save_current_position()
+            self.destroy()
+
+
+# ----------------------------------------------------------------------
+# 엔트리 포인트
+# ----------------------------------------------------------------------
+def main():
+    initial_file = sys.argv[1] if len(sys.argv) > 1 else None
+    app = HanViewApp(initial_file=initial_file)
+    app.mainloop()
+
+if __name__ == "__main__":
+    main()
+
