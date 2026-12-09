@@ -472,54 +472,46 @@ class HanViewApp(tk.Tk):
 
         # 파일 메뉴
         self.file_menu = tk.Menu(self.menubar, tearoff=0)
-        self.file_menu.add_command(label="파일 열기... (Ctrl+O)", command=self.cmd_open)
+        self.file_menu.add_command(label="📂 파일 열기... (Ctrl+O)", command=self.cmd_open)
         
         self.recent_menu = tk.Menu(self.file_menu, tearoff=0)
-        self.file_menu.add_cascade(label="최근 파일", menu=self.recent_menu)
+        self.file_menu.add_cascade(label="🕒 최근 파일", menu=self.recent_menu)
         
         self.file_menu.add_separator()
-        self.file_menu.add_command(label="저장 (Ctrl+S)", command=self.cmd_save)
-        self.file_menu.add_command(label="다른 이름으로 저장... (Ctrl+Shift+S)", command=self.cmd_save_as)
+        self.file_menu.add_command(label="💾 저장 (Ctrl+S)", command=self.cmd_save)
+        self.file_menu.add_command(label="📤 다른 이름으로 저장... (Ctrl+Shift+S)", command=self.cmd_save_as)
         self.file_menu.add_separator()
-        self.file_menu.add_command(label="종료 (Alt+F4)", command=self.on_close)
+        self.file_menu.add_command(label="🚪 종료 (Alt+F4)", command=self.on_close)
         self.menubar.add_cascade(label="파일", menu=self.file_menu)
 
         # 편집 메뉴
         self.edit_menu = tk.Menu(self.menubar, tearoff=0)
         self.var_edit_mode = tk.BooleanVar(value=False)
-        self.edit_menu.add_checkbutton(label="편집 모드 전환 (Ctrl+E)", variable=self.var_edit_mode, command=self.toggle_edit_mode)
+        self.edit_menu.add_checkbutton(label="✏️ 편집 모드 전환 (Ctrl+E)", variable=self.var_edit_mode, command=self.toggle_edit_mode)
         self.edit_menu.add_separator()
-        self.edit_menu.add_command(label="실행 취소 (Ctrl+Z)", command=lambda: self.editor.edit_undo() if self.edit_mode else None)
-        self.edit_menu.add_command(label="다시 실행 (Ctrl+Y)", command=lambda: self.editor.edit_redo() if self.edit_mode else None)
+        self.edit_menu.add_command(label="↩️ 실행 취소 (Ctrl+Z)", command=lambda: self.editor.edit_undo() if self.edit_mode else None)
+        self.edit_menu.add_command(label="↪️ 다시 실행 (Ctrl+Y)", command=lambda: self.editor.edit_redo() if self.edit_mode else None)
         self.edit_menu.add_separator()
-        self.edit_menu.add_command(label="찾기... (Ctrl+F)", command=self.cmd_find)
-        self.edit_menu.add_command(label="찾아 바꾸기... (Ctrl+H)", command=self.cmd_replace)
+        self.edit_menu.add_command(label="🔍 찾기... (Ctrl+F)", command=self.cmd_find)
+        self.edit_menu.add_command(label="🔁 찾아 바꾸기... (Ctrl+H)", command=self.cmd_replace)
         self.menubar.add_cascade(label="편집", menu=self.edit_menu)
 
         # 보기 메뉴
         self.view_menu = tk.Menu(self.menubar, tearoff=0)
-        self.view_menu.add_command(label="글꼴 및 색상 설정... (Ctrl+,)", command=self.cmd_settings)
+        self.view_menu.add_command(label="🎨 글꼴 및 색상 설정... (Ctrl+,)", command=self.cmd_settings)
         self.var_night = tk.BooleanVar(value=self.config_data.get("night_mode", False))
-        self.view_menu.add_checkbutton(label="야간 모드 (Ctrl+N)", variable=self.var_night, command=self.toggle_night_mode)
+        self.view_menu.add_checkbutton(label="🌙 야간 모드 (Ctrl+N)", variable=self.var_night, command=self.toggle_night_mode)
         self.view_menu.add_separator()
-        self.view_menu.add_command(label="글자 확대 (Ctrl++)", command=lambda: self.zoom_font(1))
-        self.view_menu.add_command(label="글자 축소 (Ctrl+-)", command=lambda: self.zoom_font(-1))
-        self.view_menu.add_command(label="글자 크기 초기화 (Ctrl+0)", command=self.reset_font_zoom)
+        self.view_menu.add_command(label="➕ 글자 확대 (Ctrl++)", command=lambda: self.zoom_font(1))
+        self.view_menu.add_command(label="➖ 글자 축소 (Ctrl+-)", command=lambda: self.zoom_font(-1))
+        self.view_menu.add_command(label="🔄 글자 크기 초기화 (Ctrl+0)", command=self.reset_font_zoom)
         self.view_menu.add_separator()
-
-        # 인코딩 변경 Submenu
-        self.enc_menu = tk.Menu(self.view_menu, tearoff=0)
-        self.var_enc = tk.StringVar(value="auto")
-        for label, enc_code in ENCODINGS:
-            self.enc_menu.add_radiobutton(label=label, value=enc_code, variable=self.var_enc, 
-                                          command=lambda e=enc_code: self.change_encoding(e))
-        self.view_menu.add_cascade(label="인코딩 변경하여 다시 열기", menu=self.enc_menu)
-
+        self.view_menu.add_cascade(label="🌐 인코딩 변경하여 다시 열기", menu=self.enc_menu)
         self.menubar.add_cascade(label="보기", menu=self.view_menu)
 
         # 도움말 메뉴
         self.help_menu = tk.Menu(self.menubar, tearoff=0)
-        self.help_menu.add_command(label="정보 (F1)", command=self.show_about)
+        self.help_menu.add_command(label="ℹ️ 정보 (F1)", command=self.show_about)
         self.menubar.add_cascade(label="도움말", menu=self.help_menu)
 
         # 2. 메인 텍스트 프레임 & 스크롤바
