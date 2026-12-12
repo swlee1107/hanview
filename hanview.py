@@ -164,46 +164,46 @@ class FindReplaceDialog(tk.Toplevel):
         self.grab_set()
 
         self.setup_ui()
-        # 최소 크기 확보 (find 모드에 항목이 적어 창이 너무 작아지는 것 방지)
+        # 최소 크기 확보 (컴팩트하게 여백 축소)
         if self.mode == "replace":
-            self.minsize(420, 230)
+            self.minsize(380, 160)
         else:
-            self.minsize(400, 180)
+            self.minsize(360, 130)
         self.center_window()
 
     def setup_ui(self):
-        frame = ttk.Frame(self, padding=12)
+        frame = ttk.Frame(self, padding=10)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(frame, text="찾을 내용:").grid(row=0, column=0, sticky=tk.W, pady=4)
-        self.find_entry = ttk.Entry(frame, width=34)
-        self.find_entry.grid(row=0, column=1, columnspan=2, sticky=tk.EW, padx=4, pady=4)
+        ttk.Label(frame, text="찾을 내용:").grid(row=0, column=0, sticky=tk.W, pady=2)
+        self.find_entry = ttk.Entry(frame, width=30)
+        self.find_entry.grid(row=0, column=1, sticky=tk.EW, padx=(4, 0), pady=2)
         self.find_entry.focus_set()
 
         if self.mode == "replace":
-            ttk.Label(frame, text="바꿀 내용:").grid(row=1, column=0, sticky=tk.W, pady=4)
-            self.replace_entry = ttk.Entry(frame, width=34)
-            self.replace_entry.grid(row=1, column=1, columnspan=2, sticky=tk.EW, pady=4)
+            ttk.Label(frame, text="바꿀 내용:").grid(row=1, column=0, sticky=tk.W, pady=2)
+            self.replace_entry = ttk.Entry(frame, width=30)
+            self.replace_entry.grid(row=1, column=1, sticky=tk.EW, padx=(4, 0), pady=2)
 
         # 옵션
         self.var_case = tk.BooleanVar(value=False)
         self.chk_case = ttk.Checkbutton(frame, text="대소문자 구분", variable=self.var_case)
         row_opt = 2 if self.mode == "replace" else 1
-        self.chk_case.grid(row=row_opt, column=0, columnspan=2, sticky=tk.W, pady=4)
+        self.chk_case.grid(row=row_opt, column=0, columnspan=2, sticky=tk.W, pady=(4, 2))
 
-        # 버튼들
+        # 버튼들 (컴팩트하게 우측 정렬)
         btn_frame = ttk.Frame(frame)
-        btn_frame.grid(row=row_opt + 1, column=0, columnspan=3, pady=8, sticky=tk.E)
+        btn_frame.grid(row=row_opt + 1, column=0, columnspan=2, pady=(8, 0), sticky=tk.E)
 
         if self.mode == "find":
-            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next).pack(side=tk.LEFT, padx=2)
-            ttk.Button(btn_frame, text="이전 찾기", command=self.find_prev).pack(side=tk.LEFT, padx=2)
+            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next, width=10).pack(side=tk.LEFT, padx=3)
+            ttk.Button(btn_frame, text="이전 찾기", command=self.find_prev, width=10).pack(side=tk.LEFT, padx=3)
         else:
-            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next).pack(side=tk.LEFT, padx=2)
-            ttk.Button(btn_frame, text="바꾸기", command=self.replace_one).pack(side=tk.LEFT, padx=2)
-            ttk.Button(btn_frame, text="모두 바꾸기", command=self.replace_all).pack(side=tk.LEFT, padx=2)
+            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next, width=9).pack(side=tk.LEFT, padx=2)
+            ttk.Button(btn_frame, text="바꾸기", command=self.replace_one, width=8).pack(side=tk.LEFT, padx=2)
+            ttk.Button(btn_frame, text="모두 바꾸기", command=self.replace_all, width=10).pack(side=tk.LEFT, padx=2)
 
-        ttk.Button(btn_frame, text="닫기", command=self.destroy).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_frame, text="닫기", command=self.destroy, width=7).pack(side=tk.LEFT, padx=(6, 0))
 
         self.bind("<Return>", lambda e: self.find_next())
         self.bind("<Escape>", lambda e: self.destroy())
@@ -325,11 +325,11 @@ class SettingsDialog(tk.Toplevel):
         self.center_window()
 
     def setup_ui(self):
-        frame = ttk.Frame(self, padding=16)
+        frame = ttk.Frame(self, padding=12)
         frame.pack(fill=tk.BOTH, expand=True)
 
         # 폰트 선택
-        ttk.Label(frame, text="글꼴 (Font):").grid(row=0, column=0, sticky=tk.W, pady=6)
+        ttk.Label(frame, text="글꼴 (Font):").grid(row=0, column=0, sticky=tk.W, pady=3)
         available_fonts = sorted(list(set(font.families())))
         # 대표 한글 폰트 상단 배치
         korean_preferred = ["나눔고딕", "NanumGothic", "맑은 고딕", "Malgun Gothic", "Noto Sans CJK KR", "굴림", "Batang"]
@@ -344,37 +344,37 @@ class SettingsDialog(tk.Toplevel):
             self.font_cb.set(curr_font)
         else:
             self.font_cb.set(available_fonts[0] if available_fonts else "Sans")
-        self.font_cb.grid(row=0, column=1, columnspan=2, sticky=tk.W, pady=6)
+        self.font_cb.grid(row=0, column=1, columnspan=2, sticky=tk.W, pady=3)
 
         # 글자 크기
-        ttk.Label(frame, text="글자 크기:").grid(row=1, column=0, sticky=tk.W, pady=6)
+        ttk.Label(frame, text="글자 크기:").grid(row=1, column=0, sticky=tk.W, pady=3)
         self.size_sp = ttk.Spinbox(frame, from_=8, to=72, width=8)
         self.size_sp.set(self.config.get("font_size", 13))
-        self.size_sp.grid(row=1, column=1, sticky=tk.W, pady=6)
+        self.size_sp.grid(row=1, column=1, sticky=tk.W, pady=3)
 
         # 줄 간격
-        ttk.Label(frame, text="줄 간격 (Spacing):").grid(row=2, column=0, sticky=tk.W, pady=6)
+        ttk.Label(frame, text="줄 간격 (Spacing):").grid(row=2, column=0, sticky=tk.W, pady=3)
         self.spacing_sp = ttk.Spinbox(frame, from_=0, to=30, width=8)
         self.spacing_sp.set(self.config.get("line_spacing", 4))
-        self.spacing_sp.grid(row=2, column=1, sticky=tk.W, pady=6)
+        self.spacing_sp.grid(row=2, column=1, sticky=tk.W, pady=3)
 
         # 색상 설정 버튼들
-        ttk.Label(frame, text="배경 색상:").grid(row=3, column=0, sticky=tk.W, pady=6)
+        ttk.Label(frame, text="배경 색상:").grid(row=3, column=0, sticky=tk.W, pady=3)
         self.bg_btn = tk.Button(frame, text="   ", bg=self.config.get("bg_color", "#FAF9F5"), 
                                 command=self.choose_bg, width=8, relief="ridge")
-        self.bg_btn.grid(row=3, column=1, sticky=tk.W, pady=6)
+        self.bg_btn.grid(row=3, column=1, sticky=tk.W, pady=3)
 
-        ttk.Label(frame, text="글자 색상:").grid(row=4, column=0, sticky=tk.W, pady=6)
+        ttk.Label(frame, text="글자 색상:").grid(row=4, column=0, sticky=tk.W, pady=3)
         self.fg_btn = tk.Button(frame, text="   ", bg=self.config.get("fg_color", "#1F1F1F"), 
                                 command=self.choose_fg, width=8, relief="ridge")
-        self.fg_btn.grid(row=4, column=1, sticky=tk.W, pady=6)
+        self.fg_btn.grid(row=4, column=1, sticky=tk.W, pady=3)
 
         # 하단 버튼
         btn_frame = ttk.Frame(frame)
-        btn_frame.grid(row=5, column=0, columnspan=3, pady=12, sticky=tk.E)
+        btn_frame.grid(row=5, column=0, columnspan=3, pady=(8, 0), sticky=tk.E)
 
-        ttk.Button(btn_frame, text="확인", command=self.on_ok).pack(side=tk.LEFT, padx=4)
-        ttk.Button(btn_frame, text="취소", command=self.destroy).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_frame, text="확인", command=self.on_ok, width=8).pack(side=tk.LEFT, padx=3)
+        ttk.Button(btn_frame, text="취소", command=self.destroy, width=8).pack(side=tk.LEFT, padx=3)
 
     def choose_bg(self):
         color = colorchooser.askcolor(initialcolor=self.config.get("bg_color", "#FAF9F5"), title="배경색 선택")
