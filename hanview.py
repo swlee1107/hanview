@@ -1010,7 +1010,7 @@ class HanViewApp(tk.Tk):
                "리눅스 및 윈도우 환경을 지원하는 한글 텍스트 뷰어입니다.\n" \
                "- CP949 / EUC-KR / 조합형 / UTF-8 / ISO-2022-KR 완벽 지원\n" \
                "- 자동 인코딩 감지 및 이어읽기 위치 저장\n" \
-               "- 간단한 편집, 찾기/바꾸기, 야간 모드 제공\n\n" \
+               "- 새 파일 작성 및 간단한 편집, 찾기/바꾸기, 야간 모드 제공\n\n" \
                "Developer: hanview project"
         messagebox.showinfo("프로그램 정보", info)
 
