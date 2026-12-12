@@ -21,6 +21,7 @@ VERSION = "1.0.0"
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
     ("자동 감지 (Auto)", "auto"),
+    ("구형 텍본 (Legacy XOR 0x0A)", "legacy_xor"),
     ("UTF-8", "utf-8"),
     ("CP949 / EUC-KR (확장완성형)", "cp949"),
     ("조합형 (Johab)", "johab"),
@@ -884,32 +885,35 @@ class HanViewApp(tk.Tk):
             messagebox.showerror("오류", f"파일을 읽는 중 오류가 발생했습니다:\n{e}")
             return
 
-        # 1. 구형 텍본 포맷(EP.1 등) 감지 및 전처리
-        is_legacy = raw_bytes.startswith(b'EP.1')
-        if is_legacy:
-            # 0x0A XOR 복원 적용
+        # 인코딩 결정 또는 수동 강제 지정
+        if forced_encoding == "legacy_xor":
             dec_bytes = bytes(b ^ 0x0A if b >= 0x80 else b for b in raw_bytes)
             content = dec_bytes.decode('cp949', errors='ignore')
-            # 정교화된 마커 제거 엔진 적용
             content = self._clean_legacy_markers(content)
-            enc = "cp949 (Legacy XOR 0x0A)"
+            enc = "legacy_xor"
         else:
-            # 기존 인코딩 감지 로직
-            if forced_encoding and forced_encoding != "auto":
-                enc = forced_encoding
+            is_legacy = raw_bytes.startswith(b'EP.1')
+            if is_legacy and (not forced_encoding or forced_encoding == "auto"):
+                dec_bytes = bytes(b ^ 0x0A if b >= 0x80 else b for b in raw_bytes)
+                content = dec_bytes.decode('cp949', errors='ignore')
+                content = self._clean_legacy_markers(content)
+                enc = "legacy_xor"
             else:
-                enc = detect_encoding(raw_bytes)
-            
-            try:
-                content = raw_bytes.decode(enc)
-            except UnicodeDecodeError:
+                if forced_encoding and forced_encoding != "auto":
+                    enc = forced_encoding
+                else:
+                    enc = detect_encoding(raw_bytes)
+                
                 try:
-                    enc = "cp949"
-                    content = raw_bytes.decode(enc, errors='replace')
-                except Exception:
-                    enc = "utf-8"
-                    content = raw_bytes.decode(enc, errors='replace')
-                messagebox.showwarning("인코딩 경고", f"인코딩 디코딩에 일부 문자가 손실되었습니다. (적용 인코딩: {enc})")
+                    content = raw_bytes.decode(enc)
+                except UnicodeDecodeError:
+                    try:
+                        enc = "cp949"
+                        content = raw_bytes.decode(enc, errors='replace')
+                    except Exception:
+                        enc = "utf-8"
+                        content = raw_bytes.decode(enc, errors='replace')
+                    messagebox.showwarning("인코딩 경고", f"인코딩 디코딩에 일부 문자가 손실되었습니다. (적용 인코딩: {enc})")
 
         # 텍스트 에디터에 로드
         self.set_editor_state(read_only=False)
