@@ -421,7 +421,11 @@ class HanViewApp(tk.Tk):
         super().__init__()
         self.title(APP_TITLE)
         
-        # 저장된 크기와 위치 적용
+        # 1. 설정 로드 먼저 수행
+        self.positions = self.load_positions()
+        self.config_data = self.load_config()
+
+        # 2. 로드된 설정으로 geometry 적용
         saved_geo = self.config_data.get("geometry")
         if saved_geo:
             try:
@@ -435,9 +439,6 @@ class HanViewApp(tk.Tk):
         self.current_encoding = "utf-8"
         self.is_modified = False
         self.edit_mode = False  # 기본: 읽기 전용 모드
-
-        self.positions = self.load_positions()
-        self.config_data = self.load_config()
 
         self.setup_icon()
         self.setup_ui()
