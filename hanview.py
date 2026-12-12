@@ -420,7 +420,16 @@ class HanViewApp(tk.Tk):
     def __init__(self, initial_file=None):
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("900x700")
+        
+        # 저장된 크기와 위치 적용
+        saved_geo = self.config_data.get("geometry")
+        if saved_geo:
+            try:
+                self.geometry(saved_geo)
+            except Exception:
+                self.geometry("900x700")
+        else:
+            self.geometry("900x700")
 
         self.current_filepath = None
         self.current_encoding = "utf-8"
@@ -1063,8 +1072,15 @@ class HanViewApp(tk.Tk):
         messagebox.showinfo("프로그램 정보", info)
 
     def on_close(self):
+        # 종료 시 현재 창 크기와 위치 저장
+        try:
+            self.config_data["geometry"] = self.geometry()
+        except Exception:
+            pass
+            
         if self.check_modified_save_prompt():
             self.save_current_position()
+            self.save_config() # 종료 시 설정 저장
             self.destroy()
 
 
