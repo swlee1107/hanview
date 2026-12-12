@@ -549,9 +549,25 @@ class HanViewApp(tk.Tk):
         self.help_menu.add_command(label="ℹ️ 정보 (F1)", command=self.show_about)
         self.menubar.add_cascade(label="도움말", menu=self.help_menu)
 
-        # 2. 메인 텍스트 프레임 & 스크롤바
+        # 2. 상태바 (하단) — 확장되는 메인 프레임보다 먼저 pack하여 높이 확보
+        self.statusbar = ttk.Frame(self, padding=(8, 4))
+        self.statusbar.pack(fill=tk.X, side=tk.BOTTOM)
+
+        self.lbl_mode = ttk.Label(self.statusbar, text="[읽기 전용]", font=("Sans", 9, "bold"))
+        self.lbl_mode.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.lbl_filepath = ttk.Label(self.statusbar, text="파일 없음", relief=tk.SUNKEN, anchor=tk.W, padding=(4, 2))
+        self.lbl_filepath.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+
+        self.btn_encoding = ttk.Button(self.statusbar, text="인코딩: -", command=self.popup_encoding_menu)
+        self.btn_encoding.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.lbl_pos = ttk.Label(self.statusbar, text="1줄, 1열 | 0%")
+        self.lbl_pos.pack(side=tk.RIGHT)
+
+        # 3. 메인 텍스트 프레임 & 스크롤바 (상태바 위 남은 공간 채움)
         main_frame = ttk.Frame(self)
-        main_frame.pack(fill=tk.BOTH, expand=True)
+        main_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP)
 
         self.scrollbar = ttk.Scrollbar(main_frame, orient=tk.VERTICAL)
         self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
@@ -572,22 +588,6 @@ class HanViewApp(tk.Tk):
 
         # 기본 상태: 읽기 전용
         self.set_editor_state(read_only=True)
-
-        # 3. 상태바
-        self.statusbar = ttk.Frame(self, padding=(8, 4))
-        self.statusbar.pack(fill=tk.X, side=tk.BOTTOM)
-
-        self.lbl_mode = ttk.Label(self.statusbar, text="[읽기 전용]", font=("Sans", 9, "bold"))
-        self.lbl_mode.pack(side=tk.LEFT, padx=(0, 8))
-
-        self.lbl_filepath = ttk.Label(self.statusbar, text="파일 없음", relief=tk.SUNKEN, anchor=tk.W, padding=(4, 2))
-        self.lbl_filepath.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-
-        self.btn_encoding = ttk.Button(self.statusbar, text="인코딩: -", command=self.popup_encoding_menu)
-        self.btn_encoding.pack(side=tk.LEFT, padx=(0, 8))
-
-        self.lbl_pos = ttk.Label(self.statusbar, text="1줄, 1열 | 0%")
-        self.lbl_pos.pack(side=tk.RIGHT)
 
         # 단축키 및 이벤트 바인딩
         self.bind_events()
