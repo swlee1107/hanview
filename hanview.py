@@ -164,6 +164,11 @@ class FindReplaceDialog(tk.Toplevel):
         self.grab_set()
 
         self.setup_ui()
+        # 최소 크기 확보 (find 모드에 항목이 적어 창이 너무 작아지는 것 방지)
+        if self.mode == "replace":
+            self.minsize(420, 230)
+        else:
+            self.minsize(400, 180)
         self.center_window()
 
     def setup_ui(self):
@@ -171,13 +176,13 @@ class FindReplaceDialog(tk.Toplevel):
         frame.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(frame, text="찾을 내용:").grid(row=0, column=0, sticky=tk.W, pady=4)
-        self.find_entry = ttk.Entry(frame, width=30)
-        self.find_entry.grid(row=0, column=1, columnspan=2, sticky=tk.EW, pady=4, px=4 if False else 0)
+        self.find_entry = ttk.Entry(frame, width=34)
+        self.find_entry.grid(row=0, column=1, columnspan=2, sticky=tk.EW, padx=4, pady=4)
         self.find_entry.focus_set()
 
         if self.mode == "replace":
             ttk.Label(frame, text="바꿀 내용:").grid(row=1, column=0, sticky=tk.W, pady=4)
-            self.replace_entry = ttk.Entry(frame, width=30)
+            self.replace_entry = ttk.Entry(frame, width=34)
             self.replace_entry.grid(row=1, column=1, columnspan=2, sticky=tk.EW, pady=4)
 
         # 옵션
@@ -191,7 +196,7 @@ class FindReplaceDialog(tk.Toplevel):
         btn_frame.grid(row=row_opt + 1, column=0, columnspan=3, pady=8, sticky=tk.E)
 
         if self.mode == "find":
-            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next).pack(side=tk.LEFT, px=2 if False else 0, padx=2)
+            ttk.Button(btn_frame, text="다음 찾기", command=self.find_next).pack(side=tk.LEFT, padx=2)
             ttk.Button(btn_frame, text="이전 찾기", command=self.find_prev).pack(side=tk.LEFT, padx=2)
         else:
             ttk.Button(btn_frame, text="다음 찾기", command=self.find_next).pack(side=tk.LEFT, padx=2)
@@ -205,10 +210,21 @@ class FindReplaceDialog(tk.Toplevel):
 
     def center_window(self):
         self.update_idletasks()
-        width = self.winfo_width()
-        height = self.winfo_height()
-        x = (self.winfo_screenwidth() // 2) - (width // 2)
-        y = (self.winfo_screenheight() // 2) - (height // 2)
+        # 부모(메인) 창 기준으로 중앙 배치 (다중모니터/DPI에서 화면 기준 (0,0) 문제 방지)
+        try:
+            parent = self.parent
+            px = parent.winfo_rootx()
+            py = parent.winfo_rooty()
+            pw = parent.winfo_width()
+            ph = parent.winfo_height()
+        except Exception:
+            px = py = 0
+            pw = self.winfo_screenwidth()
+            ph = self.winfo_screenheight()
+        w = self.winfo_width()
+        h = self.winfo_height()
+        x = px + max(0, (pw - w) // 2)
+        y = py + max(0, (ph - h) // 2)
         self.geometry(f'+{x}+{y}')
 
     def get_search_text(self):
@@ -374,10 +390,21 @@ class SettingsDialog(tk.Toplevel):
 
     def center_window(self):
         self.update_idletasks()
-        width = self.winfo_width()
-        height = self.winfo_height()
-        x = (self.winfo_screenwidth() // 2) - (width // 2)
-        y = (self.winfo_screenheight() // 2) - (height // 2)
+        # 부모(메인) 창 기준으로 중앙 배치 (다중모니터/DPI에서 화면 기준 (0,0) 문제 방지)
+        try:
+            parent = self.parent
+            px = parent.winfo_rootx()
+            py = parent.winfo_rooty()
+            pw = parent.winfo_width()
+            ph = parent.winfo_height()
+        except Exception:
+            px = py = 0
+            pw = self.winfo_screenwidth()
+            ph = self.winfo_screenheight()
+        w = self.winfo_width()
+        h = self.winfo_height()
+        x = px + max(0, (pw - w) // 2)
+        y = py + max(0, (ph - h) // 2)
         self.geometry(f'+{x}+{y}')
 
     def on_ok(self):
@@ -398,7 +425,7 @@ class HanViewApp(tk.Tk):
     def __init__(self, initial_file=None):
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("900dialog" if False else "900x700")
+        self.geometry("900x700")
 
         self.current_filepath = None
         self.current_encoding = "utf-8"
