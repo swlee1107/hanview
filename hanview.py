@@ -484,6 +484,7 @@ class HanViewApp(tk.Tk):
             "bg_color": "#FAF9F5",
             "fg_color": "#1F1F1F",
             "night_mode": False,
+            "word_wrap": True,
             "recent_files": []
         }
         if os.path.isfile(CONFIG_FILE):
@@ -556,6 +557,13 @@ class HanViewApp(tk.Tk):
         self.var_night = tk.BooleanVar(value=self.config_data.get("night_mode", False))
         self.var_enc = tk.StringVar(value="auto")
         self.view_menu.add_checkbutton(label="🌙 야간 모드 (Ctrl+Shift+N)", variable=self.var_night, command=self.toggle_night_mode)
+        
+        self.var_wrap = tk.BooleanVar(value=self.config_data.get("word_wrap", True))
+        self.view_menu.add_checkbutton(label="🔄 자동 줄바꿈 (Ctrl+W)", variable=self.var_wrap, command=self.toggle_word_wrap)
+        
+        self.var_fullscreen = tk.BooleanVar(value=False)
+        self.view_menu.add_checkbutton(label="🖥️ 전체 화면 (F11)", variable=self.var_fullscreen, command=self.toggle_fullscreen)
+
         self.view_menu.add_separator()
         self.view_menu.add_command(label="➕ 글자 확대 (Ctrl++)", command=lambda: self.zoom_font(1))
         self.view_menu.add_command(label="➖ 글자 축소 (Ctrl+-)", command=lambda: self.zoom_font(-1))
@@ -649,6 +657,12 @@ class HanViewApp(tk.Tk):
         self.bind("<Control-comma>", lambda e: self.cmd_settings())
         self.bind("<F1>", lambda e: self.show_about())
 
+        # 보기 옵션
+        self.bind("<Control-w>", lambda e: self.toggle_word_wrap())
+        self.bind("<Control-W>", lambda e: self.toggle_word_wrap())
+        self.bind("<F11>", self.toggle_fullscreen)
+        self.bind("<Escape>", self.on_escape_fullscreen)
+
         # Zoom
         self.bind("<Control-plus>", lambda e: self.zoom_font(1))
         self.bind("<Control-equal>", lambda e: self.zoom_font(1))
@@ -694,8 +708,10 @@ class HanViewApp(tk.Tk):
             insert_bg = "#000000"
 
         editor_font = font.Font(family=font_family, size=font_size)
+        wrap_mode = tk.WORD if cfg.get("word_wrap", True) else tk.NONE
         self.editor.config(
             font=editor_font,
+            wrap=wrap_mode,
             bg=bg,
             fg=fg,
             selectbackground=select_bg,
@@ -711,6 +727,26 @@ class HanViewApp(tk.Tk):
         self.var_night.set(new_mode)
         self.apply_theme()
         self.save_config()
+
+    def toggle_word_wrap(self):
+        new_wrap = not self.config_data.get("word_wrap", True)
+        self.config_data["word_wrap"] = new_wrap
+        self.var_wrap.set(new_wrap)
+        self.apply_theme()
+        self.save_config()
+
+    def toggle_fullscreen(self, event=None):
+        is_fs = not self.attributes("-fullscreen")
+        self.attributes("-fullscreen", is_fs)
+        self.var_fullscreen.set(is_fs)
+        return "break"
+
+    def on_escape_fullscreen(self, event=None):
+        # 전체 화면 상태에서만 Esc로 해제 (일반 상태에서는 무시)
+        if self.attributes("-fullscreen"):
+            self.attributes("-fullscreen", False)
+            self.var_fullscreen.set(False)
+        return "break"
 
     def zoom_font(self, delta):
         curr_size = self.config_data.get("font_size", 13)
@@ -766,6 +802,14 @@ class HanViewApp(tk.Tk):
                     label=path,
                     command=lambda p=path: self.open_file(p)
                 )
+        
+        self.recent_menu.add_separator()
+        self.recent_menu.add_command(label="🗑️ 최근 파일 목록 지우기", command=self.clear_recent_files)
+
+    def clear_recent_files(self):
+        self.config_data["recent_files"] = []
+        self.save_config()
+        self.update_recent_menu()
 
     # ------------------------------------------------------------------
     # 파일 열기 & 자동 인코딩 감지 & 위치 복원
@@ -956,6 +1000,10 @@ class HanViewApp(tk.Tk):
             self.title(f"{os.path.basename(filepath)} - {APP_TITLE}")
             self.save_current_position()
             messagebox.showinfo("저장 완료", "파일이 성공적으로 저장되었습니다.")
+        except PermissionError:
+            messagebox.showerror("저장 실패", f"저장 권한이 없거나 파일이 다른 프로그램에서 사용 중입니다:\n{filepath}")
+        except FileNotFoundError:
+            messagebox.showerror("저장 실패", f"저장 위치(폴더)를 찾을 수 없습니다. 파일이 이동되거나 삭제되었을 수 있습니다:\n{filepath}")
         except Exception as e:
             messagebox.showerror("오류", f"파일 저장 중 오류가 발생했습니다:\n{e}")
 
