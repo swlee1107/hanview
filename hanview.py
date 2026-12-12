@@ -91,9 +91,12 @@ def detect_encoding(raw_bytes: bytes) -> str:
         is_valid_utf8 = False
 
     # 5. 후보 인코딩별 디코딩 점수 계산
-    candidates = ["cp949", "johab", "iso2022_kr", "utf-16-le", "utf-16-be"]
+    # (johab은 cp949 바이트를 잘못 디코딩하여 외계어를 한글로 오인하게 만드는 주원인이므로 자동 감지 후보에서 제외하고 수동 선택으로 제공)
+    candidates = ["cp949", "utf-16-le", "utf-16-be"]
     if is_valid_utf8:
         candidates.insert(0, "utf-8")
+    else:
+        candidates.append("utf-8")
 
     best_encoding = "cp949"
     best_score = -999999
@@ -105,6 +108,10 @@ def detect_encoding(raw_bytes: bytes) -> str:
         try:
             text = sample_bytes.decode(enc, errors='ignore')
             score = score_text(text)
+            # cp949나 utf-8에 약간의 우선 가중치 부여 (가장 흔한 한국어 인코딩)
+            if enc in ("cp949", "utf-8"):
+                score += 50
+            
             if score > best_score:
                 best_score = score
                 best_encoding = enc
