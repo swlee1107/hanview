@@ -525,6 +525,7 @@ class HanViewApp(tk.Tk):
 
         # 파일 메뉴
         self.file_menu = tk.Menu(self.menubar, tearoff=0)
+        self.file_menu.add_command(label="📄 새 파일 (Ctrl+N)", command=self.cmd_new)
         self.file_menu.add_command(label="📂 파일 열기... (Ctrl+O)", command=self.cmd_open)
         
         self.recent_menu = tk.Menu(self.file_menu, tearoff=0)
@@ -554,7 +555,7 @@ class HanViewApp(tk.Tk):
         self.view_menu.add_command(label="🎨 글꼴 및 색상 설정... (Ctrl+,)", command=self.cmd_settings)
         self.var_night = tk.BooleanVar(value=self.config_data.get("night_mode", False))
         self.var_enc = tk.StringVar(value="auto")
-        self.view_menu.add_checkbutton(label="🌙 야간 모드 (Ctrl+N)", variable=self.var_night, command=self.toggle_night_mode)
+        self.view_menu.add_checkbutton(label="🌙 야간 모드 (Ctrl+Shift+N)", variable=self.var_night, command=self.toggle_night_mode)
         self.view_menu.add_separator()
         self.view_menu.add_command(label="➕ 글자 확대 (Ctrl++)", command=lambda: self.zoom_font(1))
         self.view_menu.add_command(label="➖ 글자 축소 (Ctrl+-)", command=lambda: self.zoom_font(-1))
@@ -641,8 +642,10 @@ class HanViewApp(tk.Tk):
         self.bind("<Control-F>", lambda e: self.cmd_find())
         self.bind("<Control-h>", lambda e: self.cmd_replace())
         self.bind("<Control-H>", lambda e: self.cmd_replace())
-        self.bind("<Control-n>", lambda e: self.toggle_night_mode())
-        self.bind("<Control-N>", lambda e: self.toggle_night_mode())
+        self.bind("<Control-n>", lambda e: self.cmd_new())
+        self.bind("<Control-N>", lambda e: self.cmd_new())
+        self.bind("<Control-Shift-N>", lambda e: self.toggle_night_mode())
+        self.bind("<Control-Shift-n>", lambda e: self.toggle_night_mode())
         self.bind("<Control-comma>", lambda e: self.cmd_settings())
         self.bind("<F1>", lambda e: self.show_about())
 
@@ -767,6 +770,25 @@ class HanViewApp(tk.Tk):
     # ------------------------------------------------------------------
     # 파일 열기 & 자동 인코딩 감지 & 위치 복원
     # ------------------------------------------------------------------
+    def cmd_new(self):
+        """새 파일 생성 (메모장 기능)"""
+        if not self.check_modified_save_prompt():
+            return
+
+        self.set_editor_state(read_only=False)
+        self.editor.delete("1.0", tk.END)
+        self.editor.edit_reset()
+        self.is_modified = False
+
+        self.current_filepath = None
+        self.current_encoding = "utf-8"
+        self.var_enc.set("utf-8")
+
+        self.title(f"제목 없음 - {APP_TITLE}")
+        self.lbl_filepath.config(text="새 파일 (메모)")
+        self.btn_encoding.config(text="인코딩: UTF-8")
+        self.update_status_position()
+
     def cmd_open(self):
         if not self.check_modified_save_prompt():
             return
