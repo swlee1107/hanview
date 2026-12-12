@@ -408,6 +408,7 @@ class HanViewApp(tk.Tk):
         self.positions = self.load_positions()
         self.config_data = self.load_config()
 
+        self.setup_icon()
         self.setup_ui()
         self.apply_theme()
 
@@ -422,6 +423,36 @@ class HanViewApp(tk.Tk):
         self.after(10000, self.periodic_save_position)
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def setup_icon(self):
+        """창 아이콘 설정 (Windows .ico / Linux .png 지원)"""
+        script_dir = Path(__file__).resolve().parent
+        candidates = [
+            script_dir / "hanview.ico",
+            script_dir / "hanview.png",
+            Path.home() / ".local/share/icons/hicolor/scalable/apps/hanview.png",
+            Path("/usr/share/icons/hicolor/scalable/apps/hanview.png"),
+        ]
+
+        # 1. Windows iconbitmap (.ico 우선)
+        if platform.system() == "Windows":
+            for path in candidates:
+                if path.suffix == ".ico" and path.is_file():
+                    try:
+                        self.iconbitmap(default=str(path))
+                        return
+                    except Exception:
+                        pass
+
+        # 2. Tk iconphoto (.png fallback 또는 Linux 기본)
+        for path in candidates:
+            if path.suffix == ".png" and path.is_file():
+                try:
+                    self._app_icon = tk.PhotoImage(file=str(path))
+                    self.iconphoto(True, self._app_icon)
+                    return
+                except Exception:
+                    pass
 
     def load_config(self):
         default_config = {

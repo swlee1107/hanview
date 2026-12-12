@@ -5,7 +5,7 @@ APP_NAME="hanview"
 DISPLAY_NAME="한글 텍스트 뷰어 (hanview)"
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
-ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "=== $DISPLAY_NAME 설치를 시작합니다 ==="
@@ -32,7 +32,13 @@ cp "$SCRIPT_DIR/hanview.py" "$BIN_DIR/$APP_NAME"
 chmod +x "$BIN_DIR/$APP_NAME"
 echo "[✓] 실행 파일 설치 완료: $BIN_DIR/$APP_NAME"
 
-# 2. .desktop 파일 생성
+# 2. 아이콘 복사
+if [ -f "$SCRIPT_DIR/hanview.png" ]; then
+    cp "$SCRIPT_DIR/hanview.png" "$ICON_DIR/$APP_NAME.png"
+    echo "[✓] 아이콘 설치 완료: $ICON_DIR/$APP_NAME.png"
+fi
+
+# 3. .desktop 파일 생성 (아이콘 및 더블클릭 연결 포함)
 DESKTOP_FILE="$APP_DIR/$APP_NAME.desktop"
 cat <<EOF > "$DESKTOP_FILE"
 [Desktop Entry]
@@ -40,6 +46,7 @@ Name=hanview
 Name[ko]=한글 텍스트 뷰어
 Comment=한글 구형 인코딩 완벽 지원 소설 독서기
 Exec=$BIN_DIR/$APP_NAME %f
+Icon=hanview
 Terminal=false
 Type=Application
 Categories=Utility;TextEditor;Viewer;
@@ -48,6 +55,20 @@ Keywords=text;viewer;korean;novel;cp949;johab;
 EOF
 chmod +x "$DESKTOP_FILE"
 echo "[✓] 데스크톱 메뉴 등록 완료: $DESKTOP_FILE"
+
+# 바탕화면에도 바로가기 복사 (존재하는 경우)
+DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+if [ -d "$DESKTOP_DIR" ]; then
+    cp "$DESKTOP_FILE" "$DESKTOP_DIR/"
+    chmod +x "$DESKTOP_DIR/$APP_NAME.desktop"
+    # GNOME 등에서 "실행 허용" 플래그 설정 시도
+    gio set "$DESKTOP_DIR/$APP_NAME.desktop" metadata::trusted true 2>/dev/null || true
+    echo "[✓] 바탕화면 바로가기 등록 완료: $DESKTOP_DIR/$APP_NAME.desktop"
+fi
+
+# 아이콘 캐시 업데이트 시도
+gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+update-desktop-database "$APP_DIR" 2>/dev/null || true
 
 # PATH 안내
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
@@ -58,4 +79,5 @@ fi
 
 echo ""
 echo "=== 설치가 완료되었습니다! ==="
-echo "터미널에서 'hanview 소설.txt' 로 실행하거나 애플리케이션 메뉴에서 선택하세요."
+echo "1. 바탕화면 또는 애플리케이션 메뉴에서 [한글 텍스트 뷰어]를 더블클릭해 실행하세요."
+echo "2. 터미널에서 'hanview 소설.txt' 로도 바로 실행할 수 있습니다."

@@ -50,6 +50,7 @@
    ./install.sh
    ```
    - `~/.local/bin/hanview`에 설치되며 애플리케이션 메뉴(데스크톱 아이콘)에 등록됩니다.
+   - 설치 시 프로그램 아이콘(`hanview.png`)과 바탕화면 바로가기도 함께 등록됩니다.
 
 3. **실행**
    ```bash
@@ -61,11 +62,17 @@
 
 ### Windows (윈도우 10 / 11)
 
-1. [python.org](https://www.python.org/)에서 Python 3 설치 (설치 시 Tkinter 자동 포함)
-2. 터미널(CMD / PowerShell)에서 실행:
-   ```cmd
-   python hanview.py 소설.txt
-   ```
+1. [python.org](https://www.python.org/)에서 Python 3 설치 (설치 시 Tkinter 자동 포함, `Add python.exe to PATH` 체크)
+2. **원클릭 설치** — `install.bat`을 더블클릭하면 다음이 자동 생성됩니다:
+   - 바탕화면 `hanview` 바로가기 (프로그램 아이콘 포함)
+   - 시작 메뉴 바로가기
+   - 파일 우클릭 → **보내기 → hanview** 메뉴
+3. **실행** — 바탕화면의 `hanview` 아이콘을 더블클릭 (터미널 없이 바로 실행됩니다)
+4. 텍스트 파일은 우클릭 → **보내기 → hanview**로 열 수도 있습니다.
+
+   > 직접 실행할 때: `hanview.pyw`를 더블클릭하면 콘솔 창 없이 GUI만 실행됩니다.
+   >
+   > 제거가 필요하면 `uninstall.bat`을 실행하세요.
 
 ---
 
