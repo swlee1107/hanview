@@ -164,11 +164,6 @@ class FindReplaceDialog(tk.Toplevel):
         self.grab_set()
 
         self.setup_ui()
-        # 최소 크기 확보 (컴팩트하게 여백 축소)
-        if self.mode == "replace":
-            self.minsize(380, 160)
-        else:
-            self.minsize(360, 130)
         self.center_window()
 
     def setup_ui(self):
