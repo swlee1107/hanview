@@ -531,12 +531,16 @@ class HanViewApp(tk.Tk):
         self.view_menu = tk.Menu(self.menubar, tearoff=0)
         self.view_menu.add_command(label="🎨 글꼴 및 색상 설정... (Ctrl+,)", command=self.cmd_settings)
         self.var_night = tk.BooleanVar(value=self.config_data.get("night_mode", False))
+        self.var_enc = tk.StringVar(value="auto")
         self.view_menu.add_checkbutton(label="🌙 야간 모드 (Ctrl+N)", variable=self.var_night, command=self.toggle_night_mode)
         self.view_menu.add_separator()
         self.view_menu.add_command(label="➕ 글자 확대 (Ctrl++)", command=lambda: self.zoom_font(1))
         self.view_menu.add_command(label="➖ 글자 축소 (Ctrl+-)", command=lambda: self.zoom_font(-1))
         self.view_menu.add_command(label="🔄 글자 크기 초기화 (Ctrl+0)", command=self.reset_font_zoom)
         self.view_menu.add_separator()
+        # 인코딩 재열기 캐스케이드 메뉴 (self.enc_menu 생성)
+        self.enc_menu = tk.Menu(self.view_menu, tearoff=0)
+        self._build_enc_menu(self.enc_menu)
         self.view_menu.add_cascade(label="🌐 인코딩 변경하여 다시 열기", menu=self.enc_menu)
         self.menubar.add_cascade(label="보기", menu=self.view_menu)
 
@@ -703,8 +707,16 @@ class HanViewApp(tk.Tk):
         self.apply_theme()
         self.save_config()
 
+    def _build_enc_menu(self, menu):
+        """인코딩 목록을 주어진 메뉴에 채우는 헬퍼 (캐스케이드 & 팝업 공용)"""
+        for label, enc in ENCODINGS:
+            menu.add_command(label=label, command=lambda e=enc: self.change_encoding(e))
+
     def popup_encoding_menu(self):
-        self.enc_menu.post(self.btn_encoding.winfo_rootx(), self.btn_encoding.winfo_rooty() + self.btn_encoding.winfo_height())
+        # 캐스케이드 메뉴(self.enc_menu)와 별개의 팝업으로 생성해 post() 시 충돌 방지
+        popup = tk.Menu(self, tearoff=0)
+        self._build_enc_menu(popup)
+        popup.post(self.btn_encoding.winfo_rootx(), self.btn_encoding.winfo_rooty() + self.btn_encoding.winfo_height())
 
     def add_recent_file(self, filepath):
         recents = self.config_data.get("recent_files", [])
