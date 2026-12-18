@@ -22,6 +22,17 @@ if ! python3 -c "import tkinter" &> /dev/null; then
     echo "설치 명령: sudo apt install python3-tk fonts-nanum"
 fi
 
+# 0. 선택 기능: 파일 드래그&드롭 지원 (tkinterdnd2)
+#    설치에 실패해도 프로그램은 정상 동작하며 드래그&드롭만 비활성화됩니다.
+echo "--- 선택 기능 설치: 파일 드래그&드롭 (tkinterdnd2) ---"
+if python3 -m pip install --user --quiet "tkinterdnd2>=0.6.4" 2>/dev/null \
+   || python3 -m pip install --user --quiet --break-system-packages "tkinterdnd2>=0.6.4" 2>/dev/null; then
+    echo "[✓] tkinterdnd2 설치 완료: 파일을 창으로 끌어다 놓아 열 수 있습니다."
+else
+    echo "[경고] tkinterdnd2 설치 실패 - 드래그&드롭 기능 없이 설치됩니다. (필수 아님)"
+    echo "       수동 설치: python3 -m pip install --user tkinterdnd2"
+fi
+
 # 디렉터리 생성
 mkdir -p "$BIN_DIR"
 mkdir -p "$APP_DIR"
@@ -81,3 +92,4 @@ echo ""
 echo "=== 설치가 완료되었습니다! ==="
 echo "1. 바탕화면 또는 애플리케이션 메뉴에서 [한글 텍스트 뷰어]를 더블클릭해 실행하세요."
 echo "2. 터미널에서 'hanview 소설.txt' 로도 바로 실행할 수 있습니다."
+echo "3. 파일 관리자에서 파일을 프로그램 창으로 끌어다 놓아도 열 수 있습니다. (tkinterdnd2 설치 시)"

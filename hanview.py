@@ -14,9 +14,27 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font, colorchooser
 
+# 선택적 의존성: tkinterdnd2 (OS 수준 드래그&드롭 지원)
+# 미설치/로드 실패 환경에서도 프로그램은 기존처럼 정상 동작합니다 (드래그&드롭만 비활성화).
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    from tkinterdnd2.TkinterDnD import DnDWrapper
+
+    # tkinterdnd2는 DnD 메서드를 tkinter.BaseWidget에만 부여하므로,
+    # 루트 창(tk.Tk)에는 TkinterDnD.Tk와 동일하게 DnDWrapper를 믹스인해야 합니다.
+    class _HanViewTkBase(tk.Tk, DnDWrapper):
+        """tk.Tk + 드래그&드롭 메서드 기반 클래스 (tkinterdnd2 설치 시 사용)"""
+    HAS_DND = True
+except ImportError:
+    class _HanViewTkBase(tk.Tk):
+        """일반 tk.Tk 기반 클래스 (tkinterdnd2 미설치 시 폴백)"""
+    DND_FILES = None
+    TkinterDnD = None
+    HAS_DND = False
+
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -149,7 +167,61 @@ def score_text(text: str) -> int:
 
 
 # ----------------------------------------------------------------------
-# 3. 찾기 / 찾아바꾸기 대화상자
+# 3. 드래그&드롭 파일 경로 파싱 (순수 로직 - Tk 없이 유닛 테스트 가능)
+# ----------------------------------------------------------------------
+def parse_dropped_paths(data: str) -> list:
+    """
+    tkdnd Drop 이벤트의 event.data를 파일 경로 리스트로 분리합니다.
+
+    - 공백이 없는 경로는 그대로 나열됩니다.      예) C:/a.txt C:/b.txt
+    - 공백이 포함된 경로는 중괄호로 감싸집니다.  예) {C:/my folder/a.txt} C:/b.txt
+    - 경로 내부의 중괄호(Linux 파일명에 가능)는 균형 검사로 보존합니다.
+
+    Tk의 splitlist() 대신 순수 파서를 사용해 테스트 환경(디스플레이 없음)에서도
+    검증할 수 있습니다.
+    """
+    if not data:
+        return []
+
+    paths = []
+    buf = []
+    depth = 0
+
+    for ch in data:
+        if ch == '{':
+            if depth == 0:
+                if buf:  # 비정상 데이터 방어: 진행 중 토큰을 먼저 완성
+                    paths.append(''.join(buf))
+                buf = []          # 새 경로 그룹 시작
+            else:
+                buf.append(ch)    # 중첩된 중괄호는 경로 일부로 보존
+            depth += 1
+        elif ch == '}':
+            if depth == 0:
+                buf.append(ch)    # 짝이 없는 닫는 중괄호는 경로 일부로 취급
+            else:
+                depth -= 1
+                if depth == 0:
+                    if buf:
+                        paths.append(''.join(buf))
+                    buf = []      # 그룹 종료 → 경로 하나 완성
+                else:
+                    buf.append(ch)
+        elif ch in ' \t\n\r' and depth == 0:
+            if buf:
+                paths.append(''.join(buf))
+                buf = []
+        else:
+            buf.append(ch)
+
+    if buf:
+        paths.append(''.join(buf))  # 마지막 토큰 (닫는 중괄호 없이 끝난 경우 포함)
+
+    return paths
+
+
+# ----------------------------------------------------------------------
+# 4. 찾기 / 찾아바꾸기 대화상자
 # ----------------------------------------------------------------------
 class FindReplaceDialog(tk.Toplevel):
     def __init__(self, parent, editor_text, mode="find"):
@@ -302,7 +374,7 @@ class FindReplaceDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 4. 설정 대화상자
+# 5. 설정 대화상자
 # ----------------------------------------------------------------------
 class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, current_config, apply_callback):
@@ -414,9 +486,9 @@ class SettingsDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 5. 메인 애플리케이션 클래스
+# 6. 메인 애플리케이션 클래스
 # ----------------------------------------------------------------------
-class HanViewApp(tk.Tk):
+class HanViewApp(_HanViewTkBase):
     def __init__(self, initial_file=None):
         super().__init__()
         self.title(APP_TITLE)
@@ -443,6 +515,7 @@ class HanViewApp(tk.Tk):
         self.setup_icon()
         self.setup_ui()
         self.apply_theme()
+        self.setup_dnd()
 
         # 최근 파일 메뉴 갱신
         self.update_recent_menu()
@@ -689,6 +762,31 @@ class HanViewApp(tk.Tk):
         self.editor.bind("<KeyRelease>", self.on_editor_activity)
         self.editor.bind("<ButtonRelease>", self.on_editor_activity)
         self.editor.bind("<<Scroll>>", self.on_editor_activity)
+
+    def setup_dnd(self):
+        """OS 드래그&드롭 지원 등록 (tkinterdnd2).
+
+        기존 tk.Tk에 tkdnd 확장을 붙여 탐색기 등에서 파일을 끌어다 놓으면
+        바로 열리게 합니다. tkinterdnd2 미설치 또는 tkdnd 로드 실패 시
+        조용히 건너뛰므로 프로그램은 항상 정상 실행됩니다(폴백).
+        """
+        self.dnd_version = None
+        if not HAS_DND:
+            return
+        try:
+            self.dnd_version = TkinterDnD.require(self)
+            self.drop_target_register(DND_FILES)
+            self.dnd_bind("<<Drop>>", self.on_drop_file)
+        except Exception:
+            self.dnd_version = None
+
+    def on_drop_file(self, event):
+        """탐색기 등 외부에서 파일을 끌어다 놓으면 첫 번째 파일을 엽니다."""
+        paths = parse_dropped_paths(event.data)
+        files = [p for p in paths if os.path.isfile(p)]
+        if files and self.check_modified_save_prompt():
+            self.open_file(files[0])
+        return getattr(event, "action", None)
 
     def on_mousewheel_zoom(self, event):
         if event.delta > 0:
@@ -1068,6 +1166,7 @@ class HanViewApp(tk.Tk):
                "리눅스 및 윈도우 환경을 지원하는 한글 텍스트 뷰어입니다.\n" \
                "- CP949 / EUC-KR / 조합형 / UTF-8 / ISO-2022-KR 완벽 지원\n" \
                "- 자동 인코딩 감지 및 이어읽기 위치 저장\n" \
+               "- 파일 드래그&드롭으로 바로 열기 (tkinterdnd2 설치 시)\n" \
                "- 새 파일 작성 및 간단한 편집, 찾기/바꾸기, 야간 모드 제공\n\n" \
                "Developer: hanview project"
         messagebox.showinfo("프로그램 정보", info)

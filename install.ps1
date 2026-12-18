@@ -45,6 +45,30 @@ if (-not $pythonw) {
 
 Write-Host "Python 인터프리터: $pythonw" -ForegroundColor Cyan
 
+# 선택 기능: 파일 드래그&드롭 지원 (tkinterdnd2)
+# 설치에 실패해도 프로그램은 정상 동작하며 드래그&드롭만 비활성화됩니다.
+$pythonExe = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+if (-not $pythonExe -and $pythonw) {
+    $guess = $pythonw -replace 'pythonw\.exe$', 'python.exe'
+    if (Test-Path $guess) { $pythonExe = $guess }
+}
+
+Write-Host "`n=== 선택 기능 설치: 파일 드래그&드롭 (tkinterdnd2) ===" -ForegroundColor Yellow
+if ($pythonExe) {
+    try {
+        & $pythonExe -m pip install --user --quiet --disable-pip-version-check "tkinterdnd2>=0.6.4" 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "  [OK] tkinterdnd2 설치 완료: 파일을 창으로 끌어다 놓아 열 수 있습니다." -ForegroundColor Green
+        } else {
+            Write-Host "  [경고] tkinterdnd2 설치 실패 - 드래그&드롭 기능 없이 설치됩니다. (필수 아님)" -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "  [경고] tkinterdnd2 설치 실패 - 드래그&드롭 기능 없이 설치됩니다. (필수 아님)" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "  [경고] python.exe를 찾을 수 없어 tkinterdnd2를 설치하지 않았습니다. (드래그&드롭 비활성화)" -ForegroundColor Yellow
+}
+
 # WScript.Shell COM 객체로 바로가기 생성
 $ws = New-Object -ComObject WScript.Shell
 
@@ -87,5 +111,6 @@ if ($sendToDir -and (Test-Path $sendToDir)) {
 
 Write-Host "`n=== 설치 완료 ===" -ForegroundColor Cyan
 Write-Host "1. 바탕화면의 [hanview] 아이콘을 더블클릭하면 바로 실행됩니다."
-Write-Host "2. 텍스트 파일(.txt)을 마우스 우클릭 -> [보내기] -> [hanview]로도 열 수 있습니다."
-Write-Host "3. 시작 메뉴 검색창에서 'hanview'를 검색해 실행할 수도 있습니다."
+Write-Host "2. 텍스트 파일을 프로그램 창으로 끌어다 놓아도 바로 열립니다. (tkinterdnd2 설치 시)"
+Write-Host "3. 텍스트 파일(.txt)을 마우스 우클릭 -> [보내기] -> [hanview]로도 열 수 있습니다."
+Write-Host "4. 시작 메뉴 검색창에서 'hanview'를 검색해 실행할 수도 있습니다."
