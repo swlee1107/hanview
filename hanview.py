@@ -42,7 +42,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -416,6 +416,46 @@ def _decode_xml_bytes(data: bytes) -> str:
 def _local_name(tag: str) -> str:
     """네임스페이스가 붙은 XML 태그에서 로컬 이름만 뽑습니다. '{ns}p' -> 'p'"""
     return tag.rsplit('}', 1)[-1]
+
+
+def current_chapter_index(chapters, line):
+    """현재 줄이 속한 장의 인덱스를 반환합니다 (chapters는 (제목, 시작 줄) 오름차순).
+
+    목록이 비었거나 첫 장 시작 줄 이전이면 None을 반환합니다.
+    장 시작 줄에 딱 걸린 줄은 그 장에 속한 것으로 봅니다.
+    """
+    if not chapters:
+        return None
+    idx = None
+    for i, (_, start_line) in enumerate(chapters):
+        if start_line <= line:
+            idx = i
+        else:
+            break
+    return idx
+
+
+def next_chapter_line(chapters, line):
+    """현재 줄보다 뒤에 시작하는 첫 번째 장의 시작 줄을 반환합니다. 없으면 None."""
+    for _, start_line in chapters:
+        if start_line > line:
+            return start_line
+    return None
+
+
+def prev_chapter_line(chapters, line):
+    """이전 장의 시작 줄을 반환합니다. 돌아갈 앞 장이 없으면 None.
+
+    장 중간에 있으면 현재 장의 시작으로 돌아가고(첫 장은 제외 — 시작이
+    곧 문서 처음이므로), 장 시작 줄에 딱 걸려 있으면 바로 앞 장으로 갑니다.
+    """
+    idx = current_chapter_index(chapters, line)
+    if not idx:  # None(첫 장 이전) 또는 0(첫 장) — 돌아갈 앞 장이 없습니다.
+        return None
+    _, start_line = chapters[idx]
+    if start_line < line:
+        return start_line
+    return chapters[idx - 1][1]
 
 
 class _EpubTextExtractor(HTMLParser):
@@ -1265,6 +1305,20 @@ class HanViewApp(_HanViewTkBase):
         self.toc_tree.bind("<<TreeviewSelect>>", self.on_toc_select)
         self._toc_lines = {}   # Treeview 항목 id -> 시작 줄 번호
         self._chapters = []    # 마지막으로 표시한 (제목, 시작 줄) 목록
+        self._toc_iids = []    # 장 순서대로 정렬된 Treeview 항목 id
+        self._toc_current_iid = None  # 현재 장 하이라이트 항목
+
+        # 목차 폭을 저장된 값으로 복원하고 조절 그립을 준비합니다.
+        try:
+            toc_width = max(120, min(520, int(self.config_data.get("toc_width", 190))))
+        except (TypeError, ValueError):
+            toc_width = 190
+        self.toc_frame.config(width=toc_width)
+        self.toc_grip = tk.Canvas(self, width=4, cursor="sb_h_double_arrow",
+                                  highlightthickness=0, bd=0, background="#C8C8C8")
+        self.toc_grip.bind("<ButtonPress-1>", self._on_toc_grip_press)
+        self.toc_grip.bind("<B1-Motion>", self._on_toc_grip_drag)
+        self.toc_grip.bind("<ButtonRelease-1>", self._on_toc_grip_release)
 
         # 3-2. 본문 영역
         self.main_frame = ttk.Frame(self)
@@ -1278,7 +1332,7 @@ class HanViewApp(_HanViewTkBase):
             wrap=tk.WORD,
             undo=True,
             autoseparators=True,
-            yscrollcommand=self.scrollbar.set,
+            yscrollcommand=self.on_editor_yview,
             bd=0,
             padx=16,
             pady=16,
@@ -1330,6 +1384,10 @@ class HanViewApp(_HanViewTkBase):
         self.bind("<Control-N>", lambda e: self.cmd_new())
         self.bind("<Control-Shift-N>", lambda e: self.toggle_night_mode())
         self.bind("<Control-Shift-n>", lambda e: self.toggle_night_mode())
+
+        # 장 이동 (EPUB 목차): Ctrl+PgDn 다음 장, Ctrl+PgUp 이전 장
+        self.bind("<Control-Next>", lambda e: self.goto_next_chapter())
+        self.bind("<Control-Prior>", lambda e: self.goto_prev_chapter())
         self.bind("<Control-comma>", lambda e: self.cmd_settings())
         self.bind("<F1>", lambda e: self.show_about())
 
@@ -1438,6 +1496,8 @@ class HanViewApp(_HanViewTkBase):
                 background=[("selected", select_bg)],
                 foreground=[("selected", select_fg)],
             )
+            # 목차의 현재 장 하이라이트(항목 태그)도 본문 테마를 따릅니다.
+            self.toc_tree.tag_configure("current", background=select_bg, foreground=select_fg)
         except Exception:
             pass
 
@@ -1682,18 +1742,22 @@ class HanViewApp(_HanViewTkBase):
         """
         self.main_frame.pack_forget()
         self.toc_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 2))
+        self.toc_grip.pack(side=tk.LEFT, fill=tk.Y)
         self.main_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
 
     def _pack_toc_hidden(self):
         """목차를 숨기고 본문 프레임을 전체 폭으로 복원합니다."""
         self.main_frame.pack_forget()
         self.toc_frame.pack_forget()
+        self.toc_grip.pack_forget()
         self.main_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
     def show_toc(self, chapters):
         """목차 사이드바를 장 목록으로 채우고 표시합니다."""
         self._chapters = list(chapters)
         self._toc_lines = {}
+        self._toc_iids = []
+        self._toc_current_iid = None
         self.toc_tree.delete(*self.toc_tree.get_children())
         for i, (title, start_line) in enumerate(self._chapters):
             label = title if title else f"장 {i + 1}"
@@ -1701,8 +1765,10 @@ class HanViewApp(_HanViewTkBase):
                 label = label[:40] + "…"
             iid = self.toc_tree.insert("", tk.END, text=label)
             self._toc_lines[iid] = start_line
+            self._toc_iids.append(iid)
         self.var_toc.set(True)
         self._pack_toc_visible()
+        self.update_toc_highlight()
 
     def hide_toc(self):
         self.var_toc.set(False)
@@ -1731,6 +1797,92 @@ class HanViewApp(_HanViewTkBase):
         self.editor.mark_set(tk.INSERT, index)
         self.editor.see(index)
         self.update_status_position()
+
+    # ------------------------------------------------------------------
+    # 목차 탐색: 현재 장 하이라이트 & 장 이동
+    # ------------------------------------------------------------------
+    def on_editor_yview(self, first, last):
+        """본문 스크롤 상태를 스크롤바에 반영하고 현재 장 하이라이트를 갱신합니다."""
+        self.scrollbar.set(first, last)
+        self.update_toc_highlight()
+
+    def update_toc_highlight(self):
+        """읽고 있는 위치(화면 상단 줄)가 속한 장을 목차에서 밝게 표시합니다."""
+        if not self._chapters or not self._toc_iids:
+            return
+        if not self.toc_frame.winfo_manager():
+            return
+        try:
+            line = int(self.editor.index("@2,2").split(".")[0])
+        except Exception:
+            return
+        idx = current_chapter_index(self._chapters, line)
+        iid = self._toc_iids[idx] if idx is not None else None
+        if iid == self._toc_current_iid:
+            return
+        if self._toc_current_iid is not None:
+            self.toc_tree.item(self._toc_current_iid, tags=())
+        if iid is not None:
+            self.toc_tree.item(iid, tags=("current",))
+            self.toc_tree.see(iid)
+        self._toc_current_iid = iid
+
+    def goto_chapter_line(self, line):
+        """지정 줄(장 시작)로 커서와 화면을 이동합니다."""
+        index = f"{line}.0"
+        self.editor.mark_set(tk.INSERT, index)
+        self.editor.see(index)
+        self.update_status_position()
+
+    def goto_next_chapter(self):
+        """다음 장의 시작으로 이동합니다 (Ctrl+PgDn)."""
+        if not self._chapters:
+            self.show_save_hint("목차는 전자책(EPUB)을 열 때 사용할 수 있습니다")
+            return
+        line = int(self.editor.index(tk.INSERT).split(".")[0])
+        target = next_chapter_line(self._chapters, line)
+        if target is None:
+            self.show_save_hint("마지막 장입니다")
+            return
+        self.goto_chapter_line(target)
+
+    def goto_prev_chapter(self):
+        """이전 장의 시작으로 이동합니다 (Ctrl+PgUp)."""
+        if not self._chapters:
+            self.show_save_hint("목차는 전자책(EPUB)을 열 때 사용할 수 있습니다")
+            return
+        line = int(self.editor.index(tk.INSERT).split(".")[0])
+        target = prev_chapter_line(self._chapters, line)
+        if target is None:
+            self.show_save_hint("첫 장입니다")
+            return
+        self.goto_chapter_line(target)
+
+    # ------------------------------------------------------------------
+    # 목차 폭 조절 (목차와 본문 사이 그립 드래그)
+    # ------------------------------------------------------------------
+    def _on_toc_grip_press(self, event):
+        self._toc_grip_start_x = event.x_root
+        width = self.toc_frame.winfo_width()
+        if width <= 1:
+            # 아직 화면에 매핑되기 전이면 요청 폭으로 대체합니다.
+            width = self.toc_frame.winfo_reqwidth()
+        self._toc_grip_start_width = width
+
+    def _on_toc_grip_drag(self, event):
+        try:
+            delta = event.x_root - self._toc_grip_start_x
+        except AttributeError:
+            return
+        new_width = max(120, min(520, self._toc_grip_start_width + delta))
+        self.toc_frame.config(width=new_width)
+
+    def _on_toc_grip_release(self, event):
+        """드래그가 끝나면 목차 폭을 설정에 저장합니다."""
+        width = self.toc_frame.winfo_width()
+        if width > 1:
+            self.config_data["toc_width"] = width
+            self.save_config()
 
     def restore_position(self, filepath):
         pos_info = self.positions.get(filepath)
