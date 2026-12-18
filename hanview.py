@@ -42,7 +42,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -377,6 +377,42 @@ def is_epub_file(path) -> bool:
         return False
 
 
+_XML_DECL_RE = re.compile(rb"""<\?xml[^>]*?encoding=["']([A-Za-z0-9._-]+)["']""", re.IGNORECASE)
+
+
+def _decode_xml_bytes(data: bytes) -> str:
+    """ZIP에서 읽은 XML/XHTML 바이트를 선언된 인코딩을 존중해 디코딩합니다.
+
+    EPUB 표준은 UTF-8/UTF-16이지만, 오래된 한국 전자책은 XML 선언에
+    euc-kr을 쓰면서 본문도 EUC-KR(CP949) 바이트로 담고 있습니다. 이걸
+    무조건 UTF-8로 풀면 본문이 다 깨집니다.
+
+    판정 순서: BOM → XML 선언의 encoding → UTF-8 엄격 → 자동 감지 엔진
+    (선언이 거짓말이거나 없을 때 cp949 등을 찾아줍니다).
+    """
+    if not data:
+        return ""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig", errors="replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    m = _XML_DECL_RE.search(data[:256])
+    if m:
+        enc = m.group(1).decode("ascii", errors="replace").strip().lower()
+        try:
+            return data.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            pass  # 엉터리 선언이거나 미지원 인코딩이면 아래 폴백으로
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode(detect_encoding(data), errors="replace")
+    except (LookupError, UnicodeDecodeError):
+        return data.decode("cp949", errors="replace")
+
+
 def _local_name(tag: str) -> str:
     """네임스페이스가 붙은 XML 태그에서 로컬 이름만 뽑습니다. '{ns}p' -> 'p'"""
     return tag.rsplit('}', 1)[-1]
@@ -521,7 +557,7 @@ def _parse_ncx_titles(zf, ncx_zip_name: str, ncx_dir: str) -> dict:
     """
     result = {"full": {}, "base": {}}
     try:
-        ncx = zf.read(ncx_zip_name).decode("utf-8", errors="replace")
+        ncx = _decode_xml_bytes(zf.read(ncx_zip_name))
         root = ET.fromstring(ncx)
     except Exception:
         return result
@@ -554,7 +590,7 @@ def _parse_nav_titles(zf, nav_zip_name: str, nav_dir: str) -> dict:
     """
     result = {"full": {}, "base": {}}
     try:
-        nav = zf.read(nav_zip_name).decode("utf-8", errors="replace")
+        nav = _decode_xml_bytes(zf.read(nav_zip_name))
         root = ET.fromstring(nav)
     except Exception:
         return result
@@ -604,7 +640,7 @@ def extract_epub_text(path) -> dict:
         # 1) container.xml에서 OPF(책 구조 정보) 경로를 찾습니다.
         opf_path = None
         try:
-            container = zf.read("META-INF/container.xml").decode("utf-8", errors="replace")
+            container = _decode_xml_bytes(zf.read("META-INF/container.xml"))
             root = ET.fromstring(container)
             for rootfile in root.iter():
                 if _local_name(rootfile.tag) == "rootfile":
@@ -621,7 +657,7 @@ def extract_epub_text(path) -> dict:
 
         # 2) OPF에서 매니페스트(id→파일 경로)와 spine(장 순서)을 읽습니다.
         try:
-            opf = ET.fromstring(zf.read(opf_path).decode("utf-8", errors="replace"))
+            opf = ET.fromstring(_decode_xml_bytes(zf.read(opf_path)))
         except ET.ParseError as e:
             raise EpubError(f"OPF 해석 실패: {e}")
 
@@ -695,7 +731,7 @@ def extract_epub_text(path) -> dict:
             if zip_name not in names:
                 continue
             try:
-                xhtml = zf.read(zip_name).decode("utf-8", errors="replace")
+                xhtml = _decode_xml_bytes(zf.read(zip_name))
             except Exception:
                 continue
             parser = _EpubTextExtractor()

@@ -11,8 +11,8 @@ import tempfile
 import unittest
 import zipfile
 
-from hanview import (EpubError, _chapter_title_from_body, _is_bad_title,
-                     _looks_like_filename, _looks_like_page_label,
+from hanview import (EpubError, _chapter_title_from_body, _decode_xml_bytes,
+                     _is_bad_title, _looks_like_filename, _looks_like_page_label,
                      _parse_nav_titles, _parse_ncx_titles,
                      extract_epub_text, is_epub_file)
 
@@ -493,6 +493,94 @@ class TestPageLabelTitleFallback(unittest.TestCase):
 
     def test_page_label_doc_title_loses_to_heading(self):
         self.assertEqual(self.chapters[1][0], "이 책에 쏟아진 찬사")
+
+
+EUCKR_OPF = """<?xml version="1.0" encoding="euc-kr"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>구형 한국 전자책</dc:title>
+    <dc:identifier id="uid">urn:uuid:test-hanview-euckr</dc:identifier>
+    <dc:language>ko</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="c1"/>
+  </spine>
+</package>
+"""
+
+EUCKR_NCX = """<?xml version="1.0" encoding="euc-kr"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="urn:uuid:test-hanview-euckr"/></head>
+  <docTitle><text>구형 한국 전자책</text></docTitle>
+  <navMap>
+    <navPoint id="n1" playOrder="1"><navLabel><text>제1장 팔사의 노래</text></navLabel>
+      <content src="ch1.xhtml"/></navPoint>
+  </navMap>
+</ncx>
+"""
+
+EUCKR_CH1 = """<?xml version="1.0" encoding="euc-kr"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>제1장 팔사의 노래</title></head>
+<body><p>산속 바람이 울려 퍼졌다.</p></body></html>
+"""
+
+
+def make_euckr_epub(path):
+    """XML 선언이 euc-kr인 오래된 한국 전자책 (본문·OPF·NCX 모두 EUC-KR 바이트)."""
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr("META-INF/container.xml", CONTAINER_XML)
+        zf.writestr("OEBPS/content.opf", EUCKR_OPF.encode("euc-kr"))
+        zf.writestr("OEBPS/toc.ncx", EUCKR_NCX.encode("euc-kr"))
+        zf.writestr("OEBPS/ch1.xhtml", EUCKR_CH1.encode("euc-kr"))
+
+
+class TestDecodeXmlBytes(unittest.TestCase):
+    """ZIP에서 읽은 XML/XHTML 바이트의 인코딩 판정을 검증합니다."""
+
+    def test_declared_euckr_wins(self):
+        self.assertEqual(_decode_xml_bytes(EUCKR_CH1.encode("euc-kr")), EUCKR_CH1)
+
+    def test_utf8_no_bom(self):
+        self.assertEqual(_decode_xml_bytes(CH1_XHTML.encode("utf-8")), CH1_XHTML)
+
+    def test_utf8_bom(self):
+        self.assertEqual(_decode_xml_bytes(CH1_XHTML.encode("utf-8-sig")), CH1_XHTML)
+
+    def test_no_declaration_hangul_utf8(self):
+        xml = "<html><body><p>한글 본문</p></body></html>"
+        self.assertEqual(_decode_xml_bytes(xml.encode("utf-8")), xml)
+
+    def test_wrong_declaration_falls_back_to_detection(self):
+        # utf-8이라 선언했지만 실제로는 cp949 바이트 — 자동 감지로 살려야 합니다.
+        data = ("<html><body><p>산속 바람이 울린다</p></body></html>".encode("cp949")
+                .replace(b"<html>", b"<?xml version=\"1.0\" encoding=\"utf-8\"?><html>", 1))
+        self.assertIn("산속 바람이", _decode_xml_bytes(data))
+
+    def test_empty_bytes(self):
+        self.assertEqual(_decode_xml_bytes(b""), "")
+
+
+class TestLegacyEuckrEpub(unittest.TestCase):
+    """XML 선언이 euc-kr인 구형 한국 전자책의 본문·목차가 깨지지 않아야 합니다."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="hanview_epub_euckr_")
+        self.path = os.path.join(self.dir, "legacy.epub")
+        make_euckr_epub(self.path)
+
+    def test_body_text_not_mojibake(self):
+        result = extract_epub_text(self.path)
+        self.assertIn("산속 바람이 울려 퍼졌다.", result["text"])
+
+    def test_ncx_title_not_mojibake(self):
+        result = extract_epub_text(self.path)
+        titles = [t for t, _ in result["chapters"]]
+        self.assertIn("제1장 팔사의 노래", titles)
 
 
 if __name__ == "__main__":
