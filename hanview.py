@@ -12,6 +12,8 @@ import re
 import platform
 import zipfile
 import posixpath
+import tempfile
+import time
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -40,7 +42,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -261,7 +263,101 @@ def format_save_hint(feedback: str, now: datetime = None) -> str:
 
 
 # ----------------------------------------------------------------------
-# 5. EPUB 전자책 추출 엔진 (순수 로직 - Tk 없이 유닛 테스트 가능)
+# 5. 데이터 안전 (순수 로직 - Tk 없이 유닛 테스트 가능)
+#    소설 원고를 다루는 프로그램의 최우선 과제는 "파일을 깨뜨리지 않는 것"입니다.
+#    - 원자적 저장: 쓰다가 정전돼도 기존 파일이 온전히 남습니다.
+#    - 외부 변경 감지: 다른 프로그램이 고친 파일을 조용히 덮어쓰지 않습니다.
+#    - positions.json 정리: 매 10초 무조건 기록하지 않고, 오래된 기록을 정리합니다.
+# ----------------------------------------------------------------------
+POSITIONS_KEEP = 200  # positions.json에 보관할 최대 이어읽기 기록 수
+
+
+def atomic_write_bytes(filepath: str, data: bytes) -> None:
+    """임시 파일에 쓴 뒤 os.replace로 원자적으로 교체합니다.
+
+    파일에 직접 쓰면 저장 도중 정전·강제 종료 시 원본이 반쪽으로 깨질 수
+    있습니다. 임시 파일은 반드시 대상과 같은 폴더에 만듭니다 — 다른 볼륨의
+    임시 폴더로는 os.replace가 원자적으로 동작하지 않기 때문입니다.
+    """
+    directory = os.path.dirname(os.path.abspath(filepath)) or "."
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=os.path.basename(filepath) + ".", suffix=".tmp", dir=directory
+    )
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        # 기존 파일의 권한을 물려받습니다 (POSIX에서 임시 파일은 0600으로 생성됨).
+        if os.path.exists(filepath):
+            try:
+                os.chmod(tmp_path, os.stat(filepath).st_mode & 0o7777)
+            except OSError:
+                pass
+        os.replace(tmp_path, filepath)
+    except Exception:
+        # 실패 시 기존 파일은 그대로이고, 흘러다니는 임시 파일만 치웁니다.
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def is_file_changed_externally(stored_mtime, current_mtime) -> bool:
+    """파일을 열었을 때 기록한 mtime과 현재 mtime이 다른지 판정합니다.
+
+    둘 중 하나라도 모르면(None) 판정할 수 없으므로 변경 아님으로 봅니다 —
+    새 파일 저장 등 mtime을 아직 모르는 상황을 막기 위함입니다.
+    """
+    if stored_mtime is None or current_mtime is None:
+        return False
+    try:
+        return float(stored_mtime) != float(current_mtime)
+    except (TypeError, ValueError):
+        return False
+
+
+def prune_positions(positions: dict, keep: int = POSITIONS_KEEP) -> dict:
+    """이어읽기 기록을 최근 저장 순(saved_at)으로 keep개만 남깁니다.
+
+    원본 dict는 바꾸지 않고 새 dict를 돌려줍니다. saved_at이 없는 옛 기록은
+    가장 오래된 것으로 취급합니다.
+    """
+    try:
+        keep = max(0, int(keep))
+    except (TypeError, ValueError):
+        keep = POSITIONS_KEEP
+
+    def _recency(item):
+        _, rec = item
+        saved_at = rec.get("saved_at", 0) if isinstance(rec, dict) else 0
+        try:
+            return float(saved_at)
+        except (TypeError, ValueError):
+            return 0.0
+
+    items = sorted(positions.items(), key=_recency, reverse=True)
+    return dict(items[:keep])
+
+
+def is_position_changed(stored, line: int, index: str, file_mtime=None) -> bool:
+    """저장된 이어읽기 기록과 현재 위치가 다르면 True입니다.
+
+    file_mtime을 넘기면 위치가 같아도 파일을 다시 저장해 기록의 mtime이
+    낡았을 때 True가 되어, 기록을 최신 파일 상태로 갱신할 수 있습니다.
+    """
+    if not isinstance(stored, dict):
+        return True
+    if stored.get("line") != line or stored.get("index") != index:
+        return True
+    if file_mtime is not None and stored.get("mtime") != file_mtime:
+        return True
+    return False
+
+
+# ----------------------------------------------------------------------
+# 6. EPUB 전자책 추출 엔진 (순수 로직 - Tk 없이 유닛 테스트 가능)
 #    EPUB은 ZIP 안에 XHTML 본문이 들어 있는 형식입니다.
 #    표준 라이브러리(zipfile + html.parser)만으로 본문 텍스트와
 #    장(챕터) 목차 정보를 추출합니다. 이미지/CSS/스크립트는 무시합니다.
@@ -639,7 +735,7 @@ def extract_epub_text(path) -> dict:
 
 
 # ----------------------------------------------------------------------
-# 6. 찾기 / 찾아바꾸기 대화상자
+# 7. 찾기 / 찾아바꾸기 대화상자
 # ----------------------------------------------------------------------
 class FindReplaceDialog(tk.Toplevel):
     def __init__(self, parent, editor_text, mode="find"):
@@ -792,7 +888,7 @@ class FindReplaceDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 7. 설정 대화상자
+# 8. 설정 대화상자
 # ----------------------------------------------------------------------
 class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, current_config, apply_callback):
@@ -904,7 +1000,7 @@ class SettingsDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 8. 메인 애플리케이션 클래스
+# 9. 메인 애플리케이션 클래스
 # ----------------------------------------------------------------------
 class HanViewApp(_HanViewTkBase):
     def __init__(self, initial_file=None):
@@ -930,6 +1026,7 @@ class HanViewApp(_HanViewTkBase):
         self.is_modified = False
         self.edit_mode = False  # 기본: 읽기 전용 모드
         self.autosave_paused = False   # 자동 저장 실패 시 수동 저장 성공까지 중지
+        self.file_mtime = None  # 파일을 열었을 때의 mtime (외부 변경 감지용)
         self._save_hint_after_id = None  # 상태바 저장 피드백 지우는 after 예약 ID
 
         self.setup_icon()
@@ -1002,8 +1099,10 @@ class HanViewApp(_HanViewTkBase):
 
     def save_config(self):
         try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.config_data, f, ensure_ascii=False, indent=2)
+            atomic_write_bytes(
+                CONFIG_FILE,
+                json.dumps(self.config_data, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
         except Exception:
             pass
 
@@ -1017,9 +1116,17 @@ class HanViewApp(_HanViewTkBase):
         return {}
 
     def save_positions(self):
+        """이어읽기 기록을 저장합니다.
+
+        저장할 때마다 최근 POSITIONS_KEEP개만 남겨 수백 개 기록이 쌓이는
+        것을 막고, 원자적 저장으로 파일이 반쪽이 되지 않게 합니다.
+        """
         try:
-            with open(POSITIONS_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.positions, f, ensure_ascii=False, indent=2)
+            self.positions = prune_positions(self.positions)
+            atomic_write_bytes(
+                POSITIONS_FILE,
+                json.dumps(self.positions, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
         except Exception:
             pass
 
@@ -1482,6 +1589,7 @@ class HanViewApp(_HanViewTkBase):
 
         self.current_filepath = os.path.abspath(filepath)
         self.current_encoding = enc
+        self._refresh_file_mtime()
         self.var_enc.set(enc if enc in [e[1] for e in ENCODINGS] else "auto")
 
         self.lbl_filepath.config(text=self.current_filepath)
@@ -1514,6 +1622,7 @@ class HanViewApp(_HanViewTkBase):
 
         self.current_filepath = os.path.abspath(filepath)
         self.current_encoding = "epub"
+        self._refresh_file_mtime()
         self.var_enc.set("auto")
 
         self.lbl_filepath.config(text=self.current_filepath)
@@ -1621,11 +1730,20 @@ class HanViewApp(_HanViewTkBase):
             total_lines = max(1, int(total_lines_str))
             ratio = round(line / total_lines, 4)
 
+            # 위치와 파일 mtime이 모두 그대로면(그냥 읽고 있는 10초 주기)
+            # 디스크에 다시 쓰지 않습니다 — 이전에는 매 10초마다 무조건 썼습니다.
+            file_mtime = int(os.path.getmtime(self.current_filepath)) if os.path.exists(self.current_filepath) else 0
+            if not is_position_changed(
+                self.positions.get(self.current_filepath), line, insert_idx, file_mtime=file_mtime
+            ):
+                return
+
             self.positions[self.current_filepath] = {
                 "line": line,
                 "index": insert_idx,
                 "ratio": ratio,
-                "mtime": int(os.path.getmtime(self.current_filepath)) if os.path.exists(self.current_filepath) else 0
+                "mtime": file_mtime,
+                "saved_at": int(time.time())  # 최근 기록만 남기는 정리(prune) 기준
             }
             self.save_positions()
         except Exception:
@@ -1673,6 +1791,14 @@ class HanViewApp(_HanViewTkBase):
             encoding = "utf-8" if self.current_encoding == "epub" else self.current_encoding
             self.save_to_file(filepath, encoding)
 
+    def _refresh_file_mtime(self):
+        """현재 파일의 mtime을 다시 기록합니다 (열기·저장 성공 직후 호출)."""
+        filepath = self.current_filepath
+        try:
+            self.file_mtime = os.path.getmtime(filepath) if filepath and os.path.isfile(filepath) else None
+        except OSError:
+            self.file_mtime = None
+
     def save_to_file(self, filepath, encoding, feedback="manual"):
         """
         파일을 저장합니다. 성공 시 팝업 대신 상태바에 잠깐 알려줍니다 (오류는 팝업).
@@ -1699,12 +1825,35 @@ class HanViewApp(_HanViewTkBase):
             else:
                 return
 
+        # 외부 변경 감지: 열었을 때의 mtime과 현재 파일이 다르면 다른 프로그램이
+        # 고쳤다는 뜻입니다. 모르고 덮어쓰면 그 변경이 사라지므로 저장을 막습니다.
+        # (다른 이름으로 저장은 대상이 지금 연 파일과 다를 수 있으므로 검사하지 않습니다.)
+        if self.current_filepath and os.path.abspath(filepath) == self.current_filepath:
+            try:
+                current_mtime = os.path.getmtime(filepath) if os.path.isfile(filepath) else None
+            except OSError:
+                current_mtime = None
+            if is_file_changed_externally(self.file_mtime, current_mtime):
+                if is_auto:
+                    # 덮어쓸지 여부는 사용자 결정이 필요하므로 자동 저장은
+                    # 조용히 건너뛰고, 반복 확인을 막으려 일시 중지합니다.
+                    self.autosave_paused = True
+                    self.show_save_hint("다른 프로그램에서 파일이 변경되어 자동 저장을 건너뜁니다")
+                    return
+                if not messagebox.askyesno(
+                    "외부 변경 감지",
+                    f"파일이 다른 프로그램에서 변경되었습니다:\n{filepath}\n\n"
+                    "현재 내용으로 덮어쓰시겠습니까?\n"
+                    "('아니요'를 고르면 저장하지 않습니다. 지금 내용을 남기려면 '다른 이름으로 저장'을 사용하세요)"
+                ):
+                    return
+
         try:
-            with open(filepath, "wb") as f:
-                f.write(encoded_bytes)
+            atomic_write_bytes(filepath, encoded_bytes)
 
             self.current_filepath = os.path.abspath(filepath)
             self.current_encoding = encoding
+            self._refresh_file_mtime()
             self.is_modified = False
             # Text 위젯 내부 수정 플래그도 해제하지 않으면, 저장 후 마우스/키 이벤트만으로
             # is_modified가 다시 켜져 불필요한 저장 확인 팝업이 떴습니다.
