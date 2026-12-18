@@ -40,7 +40,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -379,6 +379,117 @@ def _collapse_blank_lines(raw: str) -> str:
     return "\n".join(out).strip("\n")
 
 
+def _looks_like_filename(title: str) -> bool:
+    """'tst2.html'처럼 파일명처럼 보이는 제목은 장 제목으로 사용하지 않습니다."""
+    t = (title or "").strip().lower()
+    return bool(re.search(r"\.(x?html?|xht|xml|svg|ncx|opf|css|js|png|jpe?g|gif|webp|ttf|otf|woff2?)$", t))
+
+
+_PAGE_LABEL_RE = re.compile(r"^p(?:age)?[\s._-]*\d+$", re.IGNORECASE)
+
+
+def _looks_like_page_label(title: str) -> bool:
+    """'page-3', 'p.17'처럼 변환 도구가 붙인 페이지 이름은 장 제목으로 쓰지 않습니다."""
+    return bool(_PAGE_LABEL_RE.match((title or "").strip()))
+
+
+def _is_bad_title(title: str) -> bool:
+    """장 제목으로 쓰면 안 되는 기계적 이름(파일명, 페이지 라벨)인지 판정합니다."""
+    return _looks_like_filename(title) or _looks_like_page_label(title)
+
+
+def _chapter_title_from_body(body: str) -> str | None:
+    """목차·타이틀·제목 태그가 모두 없을 때 본문 첫 줄을 장 제목 후보로 뽑습니다.
+
+    페이지 번호('1'), 구분 기호('* * *'), 파일명, 50자가 넘는 문장은
+    제목답지 않으므로 None을 돌려줍니다(호출부가 '장 N' 폴백을 씁니다).
+    """
+    for line in (body or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if len(line) > 50 or line.isdigit():
+            return None
+        if _is_bad_title(line):
+            return None
+        if not re.search(r"\w", line, re.UNICODE):
+            return None
+        return line
+    return None
+
+
+def _parse_ncx_titles(zf, ncx_zip_name: str, ncx_dir: str) -> dict:
+    """EPUB 2 NCX(목차)에서 navPoint별 실제 장 제목을 뽑아 경로별 맵으로 반환합니다.
+
+    반환: {"full": {정규화된 zip 경로: 제목}, "base": {베이스네임: 제목}}
+    """
+    result = {"full": {}, "base": {}}
+    try:
+        ncx = zf.read(ncx_zip_name).decode("utf-8", errors="replace")
+        root = ET.fromstring(ncx)
+    except Exception:
+        return result
+
+    for el in root.iter():
+        if _local_name(el.tag) != "navPoint":
+            continue
+        label = None
+        src = None
+        for sub in el.iter():
+            if _local_name(sub.tag) == "text" and label is None:
+                label = (sub.text or "").strip()
+            elif _local_name(sub.tag) == "content" and src is None:
+                src = (sub.get("src") or "").split("#")[0].strip()
+        if not label or not src:
+            continue
+        base = posixpath.basename(unquote(src))
+        resolved = unquote(posixpath.normpath(posixpath.join(ncx_dir, src)))
+        if base and base not in result["base"]:
+            result["base"][base] = label
+        if resolved and resolved not in result["full"]:
+            result["full"][resolved] = label
+    return result
+
+
+def _parse_nav_titles(zf, nav_zip_name: str, nav_dir: str) -> dict:
+    """EPUB 3 nav 문서(XHTML)에서 목차 링크의 실제 장 제목을 뽑아 경로별 맵으로 반환합니다.
+
+    반환: {"full": {정규화된 zip 경로: 제목}, "base": {베이스네임: 제목}}
+    """
+    result = {"full": {}, "base": {}}
+    try:
+        nav = zf.read(nav_zip_name).decode("utf-8", errors="replace")
+        root = ET.fromstring(nav)
+    except Exception:
+        return result
+
+    # epub:type="toc"인 nav 요소를 우선하고, 없으면 목차 링크가 있는 첫 nav를 사용합니다.
+    nav_elems = [el for el in root.iter() if _local_name(el.tag) == "nav"]
+    if not nav_elems:
+        return result
+    chosen = [el for el in nav_elems
+              if any(_local_name(k) == "type" and v == "toc" for k, v in el.attrib.items())]
+    if not chosen:
+        chosen = [el for el in nav_elems if any(_local_name(s.tag) == "a" for s in el.iter())]
+    if not chosen:
+        return result
+
+    for el in chosen[0].iter():
+        if _local_name(el.tag) != "a":
+            continue
+        href = (el.get("href") or el.get("xlink:href") or "").split("#")[0].strip()
+        label = "".join(el.itertext()).strip()
+        if not href or not label:
+            continue
+        base = posixpath.basename(unquote(href))
+        resolved = unquote(posixpath.normpath(posixpath.join(nav_dir, href)))
+        if base and base not in result["base"]:
+            result["base"][base] = label
+        if resolved and resolved not in result["full"]:
+            result["full"][resolved] = label
+    return result
+
+
 def extract_epub_text(path) -> dict:
     """
     EPUB 파일에서 본문 텍스트와 장(챕터) 목차를 추출합니다.
@@ -426,9 +537,46 @@ def extract_epub_text(path) -> dict:
             href = item.get("href")
             if item_id and href:
                 props = (item.get("properties") or "").split()
-                manifest[item_id] = (href, "nav" in props)
+                manifest[item_id] = (href, "nav" in props, (item.get("media-type") or "").lower())
 
         opf_dir = posixpath.dirname(opf_path)
+
+        def _resolve_href(href):
+            return unquote(posixpath.normpath(posixpath.join(opf_dir, href))) if opf_dir else unquote(href)
+
+        # 2-1) 책 자체의 목차(EPUB 2 NCX / EPUB 3 nav)에서 장 제목 맵을 만듭니다.
+        #       장 문서의 <title>에 파일명이 들어 있는 구형 EPUB에서 실제 제목을
+        #       가져오기 위해 이것을 가장 우선으로 씁니다.
+        toc_map = {"full": {}, "base": {}}
+        ncx_zip = None
+        for elem in opf.iter():
+            if _local_name(elem.tag) == "spine" and elem.get("toc"):
+                if elem.get("toc") in manifest:
+                    ncx_zip = _resolve_href(manifest[elem.get("toc")][0])
+                break
+        if not ncx_zip:
+            for _id, (_href, _is_nav, _media) in manifest.items():
+                if "dtbncx" in _media:
+                    ncx_zip = _resolve_href(_href)
+                    break
+        if not ncx_zip:
+            for n in names:
+                if n.lower().endswith(".ncx"):
+                    ncx_zip = n
+                    break
+        if ncx_zip and ncx_zip in names:
+            m = _parse_ncx_titles(zf, ncx_zip, posixpath.dirname(ncx_zip))
+            toc_map["full"].update(m["full"])
+            toc_map["base"].update(m["base"])
+
+        for _id, (_href, _is_nav, _media) in manifest.items():
+            if _is_nav and ("xhtml" in _media or _media.endswith("xml")):
+                nav_zip = _resolve_href(_href)
+                if nav_zip in names:
+                    m = _parse_nav_titles(zf, nav_zip, posixpath.dirname(nav_zip))
+                    toc_map["full"].update(m["full"])
+                    toc_map["base"].update(m["base"])
+                break
         spine_ids = []
         for itemref in opf.iter():
             if _local_name(itemref.tag) != "itemref":
@@ -444,7 +592,7 @@ def extract_epub_text(path) -> dict:
         for idx, idref in enumerate(spine_ids):
             if idref not in manifest:
                 continue
-            href, is_nav = manifest[idref]
+            href, is_nav, _media = manifest[idref]
             if is_nav:
                 continue
             zip_name = unquote(posixpath.normpath(posixpath.join(opf_dir, href) if opf_dir else href))
@@ -463,7 +611,17 @@ def extract_epub_text(path) -> dict:
             body = _collapse_blank_lines(parser.text)
             if not body:
                 continue
-            title = parser.doc_title or parser.first_heading or f"장 {len(chapter_bodies) + 1}"
+            # 장 제목 결정 우선순위: 책의 정식 목차(NCX/nav) → 문서 <title>(파일명·
+            # 페이지 라벨 제외) → 문서의 첫 제목(h1~h3) → 본문 첫 줄 → '장 N' 폴백
+            title = None
+            toc_title = toc_map["full"].get(zip_name) or toc_map["base"].get(posixpath.basename(zip_name))
+            if toc_title and not _is_bad_title(toc_title):
+                title = toc_title
+            if not title and parser.doc_title and not _is_bad_title(parser.doc_title):
+                title = parser.doc_title
+            if not title:
+                title = (parser.first_heading or _chapter_title_from_body(body)
+                         or f"장 {len(chapter_bodies) + 1}")
             chapter_bodies.append((title.strip(), body))
 
         if not chapter_bodies:
