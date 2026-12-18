@@ -153,3 +153,17 @@ python test_toc.py        # 목차 현재 장 판정·장 이동 로직 (Tk 미�
 [utf-8-sig] -> 감지결과: utf-8-sig
 Ran 8 tests in 0.116s - OK
 ```
+
+---
+
+## 🤖 GitHub Actions: 자동 테스트 & 실행 파일 배포
+
+- **CI**: push/PR마다 Windows와 Ubuntu에서 전체 단위 테스트를 돌립니다 (`.github/workflows/ci.yml`).
+- **릴리스 배포**: `v*` 태그를 푸시하면 테스트를 통과한 뒤 PyInstaller로 Windows용 단일 실행 파일(`hanview.exe`)을 빌드해 GitHub Release에 자동 올립니다 (`.github/workflows/release.yml`).
+
+```bash
+# 새 버전 릴리스 절차
+git tag v1.5.0
+git push origin v1.5.0
+# → Actions에서 테스트 → exe 빌드 → Releases 페이지에 hanview.exe 업로드
+```

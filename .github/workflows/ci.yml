@@ -1,0 +1,25 @@
+# hanview 자동 테스트 (Windows + Ubuntu)
+# Tk/디스플레이 없이 실행 가능한 단위 테스트만 돌립니다.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 단위 테스트 실행
+        run: python -m unittest test_encoding test_dnd test_autosave test_epub test_save test_toc -v
