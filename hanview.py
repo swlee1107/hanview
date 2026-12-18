@@ -10,8 +10,13 @@ import sys
 import json
 import re
 import platform
+import zipfile
+import posixpath
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote
+import xml.etree.ElementTree as ET
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font, colorchooser
 
@@ -35,7 +40,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -256,7 +261,227 @@ def format_save_hint(feedback: str, now: datetime = None) -> str:
 
 
 # ----------------------------------------------------------------------
-# 5. 찾기 / 찾아바꾸기 대화상자
+# 5. EPUB 전자책 추출 엔진 (순수 로직 - Tk 없이 유닛 테스트 가능)
+#    EPUB은 ZIP 안에 XHTML 본문이 들어 있는 형식입니다.
+#    표준 라이브러리(zipfile + html.parser)만으로 본문 텍스트와
+#    장(챕터) 목차 정보를 추출합니다. 이미지/CSS/스크립트는 무시합니다.
+# ----------------------------------------------------------------------
+class EpubError(Exception):
+    """EPUB 파일을 해석할 수 없을 때 발생합니다."""
+
+
+def is_epub_file(path) -> bool:
+    """확장자와 ZIP 매직 넘버(PK..)로 EPUB 파일인지 판별합니다."""
+    if not path or not str(path).lower().endswith(".epub"):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"PK\x03\x04"
+    except Exception:
+        return False
+
+
+def _local_name(tag: str) -> str:
+    """네임스페이스가 붙은 XML 태그에서 로컬 이름만 뽑습니다. '{ns}p' -> 'p'"""
+    return tag.rsplit('}', 1)[-1]
+
+
+class _EpubTextExtractor(HTMLParser):
+    """XHTML 한 문서에서 본문 텍스트를 뽑는 HTML 파서.
+
+    - 문단/제목 등 블록 태그 경계에서 줄바꿈을 넣습니다.
+    - script/style 내용은 버리고, <title>과 첫 번째 제목(h1~h3)은 장 제목 후보로 수집합니다.
+    - 엔티티(&amp; 등)는 convert_charrefs=True 덕분에 자동으로 실제 문자로 변환됩니다.
+    """
+
+    BLOCK_TAGS = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+                  "li", "tr", "blockquote", "section", "article", "header", "footer"}
+    SKIP_TAGS = {"script", "style", "svg"}
+    HEADING_TAGS = {"h1", "h2", "h3"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._pieces = []
+        self._skip_depth = 0
+        self._in_title = False
+        self._heading_depth = 0
+        self._heading_buf = []
+        self.doc_title = None
+        self.first_heading = None
+
+    @property
+    def text(self) -> str:
+        return "".join(self._pieces)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if tag == "title":
+            self._in_title = True
+            return
+        if tag == "br":
+            self._pieces.append("\n")
+            return
+        if tag in self.BLOCK_TAGS:
+            self._pieces.append("\n")
+        if tag in self.HEADING_TAGS:
+            self._heading_depth += 1
+            self._heading_buf = []
+
+    def handle_startendtag(self, tag, attrs):
+        # <br/> 같은 단독 태그 (기본 구현은 start+end를 모두 호출하므로 br 중복 줄바꿈 방지)
+        if tag == "br" and self._skip_depth == 0:
+            self._pieces.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if tag == "title":
+            self._in_title = False
+            return
+        if tag in self.HEADING_TAGS:
+            if self._heading_depth > 0:
+                self._heading_depth -= 1
+                candidate = "".join(self._heading_buf).strip()
+                if self.first_heading is None and candidate:
+                    self.first_heading = candidate
+                self._heading_buf = []
+        if tag in self.BLOCK_TAGS:
+            self._pieces.append("\n")
+
+    def handle_data(self, data):
+        if self._skip_depth > 0:
+            return
+        if self._in_title:
+            self.doc_title = (self.doc_title or "") + data.strip()
+            return
+        if self._heading_depth > 0:
+            self._heading_buf.append(data)
+        self._pieces.append(data)
+
+
+def _collapse_blank_lines(raw: str) -> str:
+    """연속 빈 줄을 하나로 줄이고 앞뒤 여백을 정리합니다."""
+    out = []
+    blank_run = 0
+    for line in raw.splitlines():
+        stripped = line.rstrip()
+        if stripped:
+            blank_run = 0
+            out.append(stripped)
+        else:
+            if blank_run == 0:
+                out.append("")
+            blank_run += 1
+    return "\n".join(out).strip("\n")
+
+
+def extract_epub_text(path) -> dict:
+    """
+    EPUB 파일에서 본문 텍스트와 장(챕터) 목차를 추출합니다.
+
+    반환: {"text": 전체 본문, "chapters": [(장 제목, 시작 줄 번호 1부터), ...]}
+    실패 시 EpubError를 발생시킵니다.
+    """
+    try:
+        zf = zipfile.ZipFile(path, "r")
+    except Exception as e:
+        raise EpubError(f"ZIP 파일을 열 수 없습니다: {e}")
+
+    with zf:
+        names = set(zf.namelist())
+
+        # 1) container.xml에서 OPF(책 구조 정보) 경로를 찾습니다.
+        opf_path = None
+        try:
+            container = zf.read("META-INF/container.xml").decode("utf-8", errors="replace")
+            root = ET.fromstring(container)
+            for rootfile in root.iter():
+                if _local_name(rootfile.tag) == "rootfile":
+                    opf_path = rootfile.get("full-path")
+                    break
+        except KeyError:
+            pass
+        except ET.ParseError as e:
+            raise EpubError(f"container.xml 해석 실패: {e}")
+        if not opf_path:
+            raise EpubError("책 정보(OPF)를 찾을 수 없습니다. EPUB 파일이 손상되었을 수 있습니다.")
+        if opf_path not in names:
+            raise EpubError(f"책 정보 파일이 ZIP 안에 없습니다: {opf_path}")
+
+        # 2) OPF에서 매니페스트(id→파일 경로)와 spine(장 순서)을 읽습니다.
+        try:
+            opf = ET.fromstring(zf.read(opf_path).decode("utf-8", errors="replace"))
+        except ET.ParseError as e:
+            raise EpubError(f"OPF 해석 실패: {e}")
+
+        manifest = {}
+        for item in opf.iter():
+            if _local_name(item.tag) != "item":
+                continue
+            item_id = item.get("id")
+            href = item.get("href")
+            if item_id and href:
+                props = (item.get("properties") or "").split()
+                manifest[item_id] = (href, "nav" in props)
+
+        opf_dir = posixpath.dirname(opf_path)
+        spine_ids = []
+        for itemref in opf.iter():
+            if _local_name(itemref.tag) != "itemref":
+                continue
+            # linear="no"인 부수 콘텐츠(목차 페이지 등)는 본문에서 제외
+            if (itemref.get("linear") or "yes").lower() == "no":
+                continue
+            if itemref.get("idref"):
+                spine_ids.append(itemref.get("idref"))
+
+        # 3) spine 순서대로 XHTML을 읽어 본문을 조립합니다.
+        chapter_bodies = []  # (제목 또는 None, 본문 텍스트)
+        for idx, idref in enumerate(spine_ids):
+            if idref not in manifest:
+                continue
+            href, is_nav = manifest[idref]
+            if is_nav:
+                continue
+            zip_name = unquote(posixpath.normpath(posixpath.join(opf_dir, href) if opf_dir else href))
+            if zip_name not in names:
+                continue
+            try:
+                xhtml = zf.read(zip_name).decode("utf-8", errors="replace")
+            except Exception:
+                continue
+            parser = _EpubTextExtractor()
+            try:
+                parser.feed(xhtml)
+                parser.close()
+            except Exception:
+                continue  # 깨진 한 장은 건너뛰고 나머지는 계속 읽습니다.
+            body = _collapse_blank_lines(parser.text)
+            if not body:
+                continue
+            title = parser.doc_title or parser.first_heading or f"장 {len(chapter_bodies) + 1}"
+            chapter_bodies.append((title.strip(), body))
+
+        if not chapter_bodies:
+            raise EpubError("읽을 수 있는 본문이 없습니다. EPUB 구조를 인식하지 못했습니다.")
+
+        # 4) 장 사이에 빈 줄을 하나 두고 이어 붙이며 시작 줄 번호를 기록합니다.
+        all_lines = []
+        chapters = []
+        for title, body in chapter_bodies:
+            if all_lines:
+                all_lines.append("")  # 장 구분 빈 줄
+            chapters.append((title, len(all_lines) + 1))
+            all_lines.extend(body.splitlines())
+        return {"text": "\n".join(all_lines), "chapters": chapters}
+
+
+# ----------------------------------------------------------------------
+# 6. 찾기 / 찾아바꾸기 대화상자
 # ----------------------------------------------------------------------
 class FindReplaceDialog(tk.Toplevel):
     def __init__(self, parent, editor_text, mode="find"):
@@ -409,7 +634,7 @@ class FindReplaceDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 6. 설정 대화상자
+# 7. 설정 대화상자
 # ----------------------------------------------------------------------
 class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, current_config, apply_callback):
@@ -521,7 +746,7 @@ class SettingsDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 7. 메인 애플리케이션 클래스
+# 8. 메인 애플리케이션 클래스
 # ----------------------------------------------------------------------
 class HanViewApp(_HanViewTkBase):
     def __init__(self, initial_file=None):
@@ -693,6 +918,9 @@ class HanViewApp(_HanViewTkBase):
         self.view_menu.add_command(label="➖ 글자 축소 (Ctrl+-)", command=lambda: self.zoom_font(-1))
         self.view_menu.add_command(label="🔄 글자 크기 초기화 (Ctrl+0)", command=self.reset_font_zoom)
         self.view_menu.add_separator()
+        self.var_toc = tk.BooleanVar(value=False)
+        self.view_menu.add_checkbutton(label="📑 목차 보기", variable=self.var_toc, command=self.toggle_toc)
+        self.view_menu.add_separator()
         # 인코딩 재열기 캐스케이드 메뉴 (self.enc_menu 생성)
         self.enc_menu = tk.Menu(self.view_menu, tearoff=0)
         self._build_enc_menu(self.enc_menu)
@@ -725,6 +953,19 @@ class HanViewApp(_HanViewTkBase):
         self.lbl_save_hint.pack(side=tk.RIGHT, padx=(0, 8))
 
         # 3. 메인 텍스트 프레임 & 스크롤바 (상태바 위 남은 공간 채움)
+        # 3-1. 목차 사이드바 (EPUB 전자책을 열 때만 표시)
+        self.toc_frame = ttk.Frame(self, width=190)
+        self.toc_frame.pack_propagate(False)  # pack 숨김/표시 시에도 폭 유지
+        self.toc_tree = ttk.Treeview(self.toc_frame, show="tree", selectmode="browse")
+        toc_scroll = ttk.Scrollbar(self.toc_frame, orient=tk.VERTICAL, command=self.toc_tree.yview)
+        self.toc_tree.configure(yscrollcommand=toc_scroll.set)
+        self.toc_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        toc_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.toc_tree.bind("<<TreeviewSelect>>", self.on_toc_select)
+        self._toc_lines = {}   # Treeview 항목 id -> 시작 줄 번호
+        self._chapters = []    # 마지막으로 표시한 (제목, 시작 줄) 목록
+
+        # 3-2. 본문 영역
         main_frame = ttk.Frame(self)
         main_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP)
 
@@ -765,6 +1006,12 @@ class HanViewApp(_HanViewTkBase):
 
     def toggle_edit_mode(self):
         new_state = not self.edit_mode
+        if new_state and is_epub_file(self.current_filepath):
+            messagebox.showinfo(
+                "편집 모드",
+                "EPUB 전자책은 원본이 HTML 구조라 편집해 저장할 수 없습니다.\n(읽기 전용으로 유지됩니다)"
+            )
+            return
         self.set_editor_state(read_only=not new_state)
 
     def bind_events(self):
@@ -874,6 +1121,25 @@ class HanViewApp(_HanViewTkBase):
             spacing3=line_spacing // 2
         )
 
+        # 목차 사이드바(EPUB)도 본문 테마에 맞춥니다.
+        try:
+            style = ttk.Style(self)
+            style.configure(
+                "Treeview",
+                background=bg,
+                foreground=fg,
+                fieldbackground=bg,
+                rowheight=24,
+                borderwidth=0,
+            )
+            style.map(
+                "Treeview",
+                background=[("selected", select_bg)],
+                foreground=[("selected", select_fg)],
+            )
+        except Exception:
+            pass
+
     def toggle_night_mode(self):
         new_mode = not self.config_data.get("night_mode", False)
         self.config_data["night_mode"] = new_mode
@@ -981,6 +1247,7 @@ class HanViewApp(_HanViewTkBase):
         self.current_encoding = "utf-8"
         self.var_enc.set("utf-8")
 
+        self.hide_toc()
         self.title(f"제목 없음 - {APP_TITLE}")
         self.lbl_filepath.config(text="새 파일 (메모)")
         self.btn_encoding.config(text="인코딩: UTF-8")
@@ -992,6 +1259,7 @@ class HanViewApp(_HanViewTkBase):
 
         filetypes = [
             ("텍스트 파일", "*.txt *.log *.text *.md *.csv"),
+            ("EPUB 전자책", "*.epub"),
             ("모든 파일", "*.*")
         ]
         filepath = filedialog.askopenfilename(filetypes=filetypes, title="텍스트 파일 열기")
@@ -1001,6 +1269,18 @@ class HanViewApp(_HanViewTkBase):
     def open_file(self, filepath: str, forced_encoding: str = None):
         if not os.path.isfile(filepath):
             messagebox.showerror("오류", f"파일을 찾을 수 없습니다:\n{filepath}")
+            return
+
+        # EPUB 전자책은 ZIP+XML 구조라 일반 인코딩 감지 경로를 타지 않습니다.
+        # .epub 확장자인데 ZIP 매직이 없으면 손상된 파일로 안내합니다.
+        if str(filepath).lower().endswith(".epub"):
+            if not is_epub_file(filepath):
+                messagebox.showerror(
+                    "전자책 열기 실패",
+                    f"올바른 EPUB 파일이 아닙니다 (손상되었을 수 있습니다):\n{filepath}"
+                )
+                return
+            self.open_epub_file(filepath)
             return
 
         try:
@@ -1036,6 +1316,9 @@ class HanViewApp(_HanViewTkBase):
         self.editor.edit_reset()
         self.is_modified = False
 
+        # 일반 텍스트 파일이면 EPUB 목차 사이드바를 정리합니다.
+        self.hide_toc()
+
         # 기본 모드: 읽기 전용 유지
         self.set_editor_state(read_only=True)
 
@@ -1051,6 +1334,83 @@ class HanViewApp(_HanViewTkBase):
 
         # 위치 복원 (이어읽기)
         self.restore_position(self.current_filepath)
+
+    def open_epub_file(self, filepath: str):
+        """EPUB 전자책을 열어 본문을 표시하고 목차 사이드바를 보여줍니다."""
+        try:
+            result = extract_epub_text(filepath)
+        except EpubError as e:
+            messagebox.showerror("전자책 열기 실패", f"EPUB 파일을 열 수 없습니다:\n{e}")
+            return
+        except Exception as e:
+            messagebox.showerror("전자책 열기 실패", f"EPUB 파일을 여는 중 오류가 발생했습니다:\n{e}")
+            return
+
+        self.set_editor_state(read_only=False)
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert("1.0", result["text"])
+        self.editor.edit_reset()
+        self.is_modified = False
+        # 전자책은 원본이 HTML 구조라 되돌릴 수 없으므로 항상 읽기 전용으로 유지합니다.
+        self.set_editor_state(read_only=True)
+
+        self.current_filepath = os.path.abspath(filepath)
+        self.current_encoding = "epub"
+        self.var_enc.set("auto")
+
+        self.lbl_filepath.config(text=self.current_filepath)
+        self.btn_encoding.config(text="인코딩: EPUB")
+        self.title(f"{os.path.basename(filepath)} - {APP_TITLE}")
+
+        self.add_recent_file(self.current_filepath)
+        self.show_toc(result["chapters"])
+        self.restore_position(self.current_filepath)
+
+    # ------------------------------------------------------------------
+    # 목차 사이드바 (EPUB)
+    # ------------------------------------------------------------------
+    def show_toc(self, chapters):
+        """목차 사이드바를 장 목록으로 채우고 표시합니다."""
+        self._chapters = list(chapters)
+        self._toc_lines = {}
+        self.toc_tree.delete(*self.toc_tree.get_children())
+        for i, (title, start_line) in enumerate(self._chapters):
+            label = title if title else f"장 {i + 1}"
+            if len(label) > 40:
+                label = label[:40] + "…"
+            iid = self.toc_tree.insert("", tk.END, text=label)
+            self._toc_lines[iid] = start_line
+        self.var_toc.set(True)
+        self.toc_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 2))
+
+    def hide_toc(self):
+        self.var_toc.set(False)
+        self.toc_frame.pack_forget()
+
+    def toggle_toc(self):
+        """보기 메뉴의 목차 토글 (EPUB을 연 적이 있을 때만 다시 펼칠 수 있습니다)."""
+        if self.toc_frame.winfo_manager():
+            self.hide_toc()
+        elif self._chapters:
+            self.var_toc.set(True)
+            self.toc_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 2))
+        else:
+            self.var_toc.set(False)
+            self.show_save_hint("목차는 전자책(EPUB)을 열 때 사용할 수 있습니다")
+
+    def on_toc_select(self, event=None):
+        """목차 항목 클릭 시 해당 장의 시작 위치로 이동합니다."""
+        selection = self.toc_tree.selection()
+        if not selection:
+            return
+        line = self._toc_lines.get(selection[0])
+        if not line:
+            return
+        index = f"{line}.0"
+        # 읽기 전용 상태에서도 커서 이동/화면 스크롤은 가능합니다.
+        self.editor.mark_set(tk.INSERT, index)
+        self.editor.see(index)
+        self.update_status_position()
 
     def restore_position(self, filepath):
         pos_info = self.positions.get(filepath)
@@ -1104,6 +1464,9 @@ class HanViewApp(_HanViewTkBase):
     def change_encoding(self, new_enc):
         if not self.current_filepath:
             return
+        if is_epub_file(self.current_filepath):
+            messagebox.showinfo("인코딩 변경", "EPUB 전자책은 항상 UTF-8로 표시되므로 인코딩을 변경할 수 없습니다.")
+            return
         if self.is_modified:
             if not messagebox.askyesno("인코딩 변경", "수정된 내용이 있습니다. 저장하지 않고 다른 인코딩으로 다시 열겠습니까?"):
                 return
@@ -1116,6 +1479,12 @@ class HanViewApp(_HanViewTkBase):
         if not self.current_filepath:
             self.cmd_save_as()
             return
+        if is_epub_file(self.current_filepath):
+            messagebox.showinfo(
+                "저장",
+                "EPUB 전자책은 직접 저장할 수 없습니다.\n본문을 텍스트 파일로 내보내려면 '다른 이름으로 저장'을 사용하세요."
+            )
+            return
         self.save_to_file(self.current_filepath, self.current_encoding, feedback="manual")
 
     def cmd_save_as(self):
@@ -1125,7 +1494,9 @@ class HanViewApp(_HanViewTkBase):
             title="다른 이름으로 저장"
         )
         if filepath:
-            self.save_to_file(filepath, self.current_encoding)
+            # EPUB 본문은 항상 UTF-8 텍스트로 내보냅니다.
+            encoding = "utf-8" if self.current_encoding == "epub" else self.current_encoding
+            self.save_to_file(filepath, encoding)
 
     def save_to_file(self, filepath, encoding, feedback="manual"):
         """
@@ -1141,7 +1512,7 @@ class HanViewApp(_HanViewTkBase):
         try:
             # 원래 인코딩으로 바이트 변환 시도
             encoded_bytes = content.encode(encoding)
-        except UnicodeEncodeError:
+        except (UnicodeEncodeError, LookupError):
             if is_auto:
                 # 표현 불가 문자(이모지 등)는 사용자 결정이 필요하므로 자동 저장은 건너뜁니다.
                 # 수동 저장 시에만 UTF-8 전환을 안내합니다.
@@ -1290,6 +1661,7 @@ class HanViewApp(_HanViewTkBase):
                "- CP949 / EUC-KR / 조합형 / UTF-8 / ISO-2022-KR 완벽 지원\n" \
                "- 자동 인코딩 감지 및 이어읽기 위치 저장\n" \
                "- 파일 드래그&드롭으로 바로 열기 (tkinterdnd2 설치 시)\n" \
+               "- EPUB 전자책 열기와 목차 이동 지원 (표준 라이브러리만 사용)\n" \
                "- 10초 자동 저장과 조용한 저장 피드백(상태바 표시) 제공\n" \
                "- 새 파일 작성 및 간단한 편집, 찾기/바꾸기, 야간 모드 제공\n\n" \
                "Developer: hanview project"
