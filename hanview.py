@@ -10,6 +10,7 @@ import sys
 import json
 import re
 import platform
+from datetime import datetime
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font, colorchooser
@@ -34,7 +35,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -221,7 +222,41 @@ def parse_dropped_paths(data: str) -> list:
 
 
 # ----------------------------------------------------------------------
-# 4. 찾기 / 찾아바꾸기 대화상자
+# 4. 자동 저장 판단 및 저장 피드백 문구 (순수 로직 - Tk 없이 유닛 테스트 가능)
+# ----------------------------------------------------------------------
+def should_autosave(enabled: bool, paused: bool, filepath, is_modified: bool) -> bool:
+    """
+    자동 저장을 실행할지 판단합니다.
+
+    - enabled: 설정에서 자동 저장이 켜져 있는지
+    - paused:  이전 자동 저장 실패로 일시 중지 상태인지 (수동 저장 성공 시 해제)
+    - filepath: 열려 있는 파일 경로 (새 메모는 대상 아님)
+    - is_modified: 편집 후 저장되지 않은 변경이 있는지
+    """
+    if not enabled:
+        return False
+    if paused:
+        return False
+    if not filepath or not is_modified:
+        return False
+    return True
+
+
+def format_save_hint(feedback: str, now: datetime = None) -> str:
+    """
+    저장 피드백 문구를 만듭니다. 성공 팝업 대신 상태바에 잠깐 표시됩니다.
+
+    - "manual": "저장됨 14:23:05"
+    - "auto":   "자동 저장됨"
+    """
+    if feedback == "auto":
+        return "자동 저장됨"
+    stamp = (now or datetime.now()).strftime("%H:%M:%S")
+    return f"저장됨 {stamp}"
+
+
+# ----------------------------------------------------------------------
+# 5. 찾기 / 찾아바꾸기 대화상자
 # ----------------------------------------------------------------------
 class FindReplaceDialog(tk.Toplevel):
     def __init__(self, parent, editor_text, mode="find"):
@@ -374,7 +409,7 @@ class FindReplaceDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 5. 설정 대화상자
+# 6. 설정 대화상자
 # ----------------------------------------------------------------------
 class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, current_config, apply_callback):
@@ -486,7 +521,7 @@ class SettingsDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------
-# 6. 메인 애플리케이션 클래스
+# 7. 메인 애플리케이션 클래스
 # ----------------------------------------------------------------------
 class HanViewApp(_HanViewTkBase):
     def __init__(self, initial_file=None):
@@ -511,6 +546,8 @@ class HanViewApp(_HanViewTkBase):
         self.current_encoding = "utf-8"
         self.is_modified = False
         self.edit_mode = False  # 기본: 읽기 전용 모드
+        self.autosave_paused = False   # 자동 저장 실패 시 수동 저장 성공까지 중지
+        self._save_hint_after_id = None  # 상태바 저장 피드백 지우는 after 예약 ID
 
         self.setup_icon()
         self.setup_ui()
@@ -568,6 +605,7 @@ class HanViewApp(_HanViewTkBase):
             "fg_color": "#1F1F1F",
             "night_mode": False,
             "word_wrap": True,
+            "autosave": True,
             "recent_files": []
         }
         if os.path.isfile(CONFIG_FILE):
@@ -632,6 +670,9 @@ class HanViewApp(_HanViewTkBase):
         self.edit_menu.add_separator()
         self.edit_menu.add_command(label="🔍 찾기... (Ctrl+F)", command=self.cmd_find)
         self.edit_menu.add_command(label="🔁 찾아 바꾸기... (Ctrl+H)", command=self.cmd_replace)
+        self.edit_menu.add_separator()
+        self.var_autosave = tk.BooleanVar(value=self.config_data.get("autosave", True))
+        self.edit_menu.add_checkbutton(label="💾 자동 저장 (10초)", variable=self.var_autosave, command=self.toggle_autosave)
         self.menubar.add_cascade(label="편집", menu=self.edit_menu)
 
         # 보기 메뉴
@@ -678,6 +719,10 @@ class HanViewApp(_HanViewTkBase):
 
         self.lbl_pos = ttk.Label(self.statusbar, text="1줄, 1열 | 0%")
         self.lbl_pos.pack(side=tk.RIGHT)
+
+        # 저장 피드백 힌트 (팝업 대체: 3초 표시 후 사라짐) — 위치 표시 왼쪽에 배치
+        self.lbl_save_hint = ttk.Label(self.statusbar, text="", foreground="#2E7D32")
+        self.lbl_save_hint.pack(side=tk.RIGHT, padx=(0, 8))
 
         # 3. 메인 텍스트 프레임 & 스크롤바 (상태바 위 남은 공간 채움)
         main_frame = ttk.Frame(self)
@@ -1053,6 +1098,7 @@ class HanViewApp(_HanViewTkBase):
 
     def periodic_save_position(self):
         self.save_current_position()
+        self.autosave_tick()  # 10초 주기 내용 자동 저장 (설정에서 끌 수 있음)
         self.after(10000, self.periodic_save_position)
 
     def change_encoding(self, new_enc):
@@ -1070,7 +1116,7 @@ class HanViewApp(_HanViewTkBase):
         if not self.current_filepath:
             self.cmd_save_as()
             return
-        self.save_to_file(self.current_filepath, self.current_encoding)
+        self.save_to_file(self.current_filepath, self.current_encoding, feedback="manual")
 
     def cmd_save_as(self):
         filepath = filedialog.asksaveasfilename(
@@ -1081,14 +1127,25 @@ class HanViewApp(_HanViewTkBase):
         if filepath:
             self.save_to_file(filepath, self.current_encoding)
 
-    def save_to_file(self, filepath, encoding):
+    def save_to_file(self, filepath, encoding, feedback="manual"):
+        """
+        파일을 저장합니다. 성공 시 팝업 대신 상태바에 잠깐 알려줍니다 (오류는 팝업).
+
+        feedback="manual": 수동 저장 (Ctrl+S 등) — 인코딩 문제 시 사용자에게 묻습니다.
+        feedback="auto":   자동 저장 — 사용자 확인이 필요한 상황은 조용히 건너뛰고,
+                           저장 실패 시 자동 저장을 일시 중지합니다.
+        """
+        is_auto = (feedback == "auto")
         content = self.editor.get("1.0", "end-1c")
 
         try:
             # 원래 인코딩으로 바이트 변환 시도
             encoded_bytes = content.encode(encoding)
-        except UnicodeEncodeError as e:
-            # 인코딩이 표현 불가능한 문자(이모지 등) 포함 시 경고 후 UTF-8 전환 제안
+        except UnicodeEncodeError:
+            if is_auto:
+                # 표현 불가 문자(이모지 등)는 사용자 결정이 필요하므로 자동 저장은 건너뜁니다.
+                # 수동 저장 시에만 UTF-8 전환을 안내합니다.
+                return
             msg = f"현재 인코딩({encoding})으로 저장할 수 없는 문자가 포함되어 있습니다.\nUTF-8 형식으로 저장하시겠습니까?"
             if messagebox.askyesno("인코딩 저장 오류", msg):
                 encoding = "utf-8"
@@ -1099,21 +1156,87 @@ class HanViewApp(_HanViewTkBase):
         try:
             with open(filepath, "wb") as f:
                 f.write(encoded_bytes)
-            
+
             self.current_filepath = os.path.abspath(filepath)
             self.current_encoding = encoding
             self.is_modified = False
+            # Text 위젯 내부 수정 플래그도 해제하지 않으면, 저장 후 마우스/키 이벤트만으로
+            # is_modified가 다시 켜져 불필요한 저장 확인 팝업이 떴습니다.
+            try:
+                self.editor.edit_modified(False)
+            except Exception:
+                pass
+            self.autosave_paused = False  # 수동/자동 저장 성공 시 자동 저장 재개
             self.lbl_filepath.config(text=self.current_filepath)
             self.btn_encoding.config(text=f"인코딩: {encoding.upper()}")
             self.title(f"{os.path.basename(filepath)} - {APP_TITLE}")
             self.save_current_position()
-            messagebox.showinfo("저장 완료", "파일이 성공적으로 저장되었습니다.")
+            self.show_save_hint(format_save_hint("auto" if is_auto else "manual"))
         except PermissionError:
-            messagebox.showerror("저장 실패", f"저장 권한이 없거나 파일이 다른 프로그램에서 사용 중입니다:\n{filepath}")
+            if is_auto:
+                self._on_autosave_error("저장 권한이 없거나 파일이 다른 프로그램에서 사용 중입니다.")
+            else:
+                messagebox.showerror("저장 실패", f"저장 권한이 없거나 파일이 다른 프로그램에서 사용 중입니다:\n{filepath}")
         except FileNotFoundError:
-            messagebox.showerror("저장 실패", f"저장 위치(폴더)를 찾을 수 없습니다. 파일이 이동되거나 삭제되었을 수 있습니다:\n{filepath}")
+            if is_auto:
+                self._on_autosave_error("저장 위치(폴더)를 찾을 수 없습니다. 파일이 이동되거나 삭제되었을 수 있습니다.")
+            else:
+                messagebox.showerror("저장 실패", f"저장 위치(폴더)를 찾을 수 없습니다. 파일이 이동되거나 삭제되었을 수 있습니다:\n{filepath}")
         except Exception as e:
-            messagebox.showerror("오류", f"파일 저장 중 오류가 발생했습니다:\n{e}")
+            if is_auto:
+                self._on_autosave_error(str(e))
+            else:
+                messagebox.showerror("오류", f"파일 저장 중 오류가 발생했습니다:\n{e}")
+
+    def show_save_hint(self, text):
+        """하단 상태바에 저장 피드백을 3초간 표시한 뒤 지웁니다 (성공 팝업 대체)."""
+        if not hasattr(self, "lbl_save_hint"):
+            return
+        if self._save_hint_after_id is not None:
+            try:
+                self.after_cancel(self._save_hint_after_id)
+            except Exception:
+                pass
+        self.lbl_save_hint.config(text=text)
+        self._save_hint_after_id = self.after(3000, lambda: self._clear_save_hint())
+
+    def _clear_save_hint(self):
+        self._save_hint_after_id = None
+        if hasattr(self, "lbl_save_hint"):
+            self.lbl_save_hint.config(text="")
+
+    # ------------------------------------------------------------------
+    # 자동 저장 (10초 주기, 설정에서 끌 수 있음)
+    # ------------------------------------------------------------------
+    def toggle_autosave(self):
+        enabled = self.var_autosave.get()
+        self.config_data["autosave"] = enabled
+        self.save_config()
+        if enabled:
+            self.autosave_paused = False
+        self.show_save_hint("자동 저장 켜짐" if enabled else "자동 저장 꺼짐")
+
+    def autosave_tick(self):
+        """위치 자동 저장 타이머(10초)에 함께 실행되는 내용 자동 저장입니다."""
+        enabled = self.config_data.get("autosave", True)
+        if not should_autosave(enabled, self.autosave_paused, self.current_filepath, self.is_modified):
+            return
+        # 파일이 사라졌다면 조용히 건너뜁니다 (실패 아님).
+        if not os.path.isfile(self.current_filepath):
+            return
+        self.save_to_file(self.current_filepath, self.current_encoding, feedback="auto")
+
+    def _on_autosave_error(self, detail):
+        """자동 저장 실패: 경고는 1번만 보여주고 수동 저장 성공까지 중지합니다."""
+        if self.autosave_paused:
+            return  # 이미 알렸으므로 반복 팝업 없이 조용히 건너뜁니다.
+        self.autosave_paused = True
+        messagebox.showwarning(
+            "자동 저장 일시 중지",
+            f"자동 저장에 실패했습니다:\n{detail}\n\n"
+            f"파일: {self.current_filepath}\n\n"
+            "자동 저장을 잠시 중지합니다. 수동 저장(Ctrl+S)에 성공하면 다시 시작됩니다."
+        )
 
     def check_modified_save_prompt(self):
         if self.is_modified:
@@ -1167,6 +1290,7 @@ class HanViewApp(_HanViewTkBase):
                "- CP949 / EUC-KR / 조합형 / UTF-8 / ISO-2022-KR 완벽 지원\n" \
                "- 자동 인코딩 감지 및 이어읽기 위치 저장\n" \
                "- 파일 드래그&드롭으로 바로 열기 (tkinterdnd2 설치 시)\n" \
+               "- 10초 자동 저장과 조용한 저장 피드백(상태바 표시) 제공\n" \
                "- 새 파일 작성 및 간단한 편집, 찾기/바꾸기, 야간 모드 제공\n\n" \
                "Developer: hanview project"
         messagebox.showinfo("프로그램 정보", info)
