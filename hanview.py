@@ -966,14 +966,14 @@ class HanViewApp(_HanViewTkBase):
         self._chapters = []    # 마지막으로 표시한 (제목, 시작 줄) 목록
 
         # 3-2. 본문 영역
-        main_frame = ttk.Frame(self)
-        main_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP)
+        self.main_frame = ttk.Frame(self)
+        self.main_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP)
 
-        self.scrollbar = ttk.Scrollbar(main_frame, orient=tk.VERTICAL)
+        self.scrollbar = ttk.Scrollbar(self.main_frame, orient=tk.VERTICAL)
         self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         self.editor = tk.Text(
-            main_frame,
+            self.main_frame,
             wrap=tk.WORD,
             undo=True,
             autoseparators=True,
@@ -1369,6 +1369,24 @@ class HanViewApp(_HanViewTkBase):
     # ------------------------------------------------------------------
     # 목차 사이드바 (EPUB)
     # ------------------------------------------------------------------
+    def _pack_toc_visible(self):
+        """목차를 표시하려면 pack 순서가 본문보다 앞서야 폭이 배정됩니다.
+
+        packer는 pack 호출 순서대로 공간을 배정하기 때문에, 본문 프레임을
+        먼저 pack하고 나중에 목차를 pack하면 본문(expand=True)이 공간을
+        다 차지해 목차 폭이 0이 됩니다. 그래서 본문->목차->본문 순서로
+        다시 pack해 목차가 왼쪽 폭을 먼저 받도록 합니다.
+        """
+        self.main_frame.pack_forget()
+        self.toc_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 2))
+        self.main_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+
+    def _pack_toc_hidden(self):
+        """목차를 숨기고 본문 프레임을 전체 폭으로 복원합니다."""
+        self.main_frame.pack_forget()
+        self.toc_frame.pack_forget()
+        self.main_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
     def show_toc(self, chapters):
         """목차 사이드바를 장 목록으로 채우고 표시합니다."""
         self._chapters = list(chapters)
@@ -1381,19 +1399,18 @@ class HanViewApp(_HanViewTkBase):
             iid = self.toc_tree.insert("", tk.END, text=label)
             self._toc_lines[iid] = start_line
         self.var_toc.set(True)
-        self.toc_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 2))
+        self._pack_toc_visible()
 
     def hide_toc(self):
         self.var_toc.set(False)
-        self.toc_frame.pack_forget()
+        self._pack_toc_hidden()
 
     def toggle_toc(self):
         """보기 메뉴의 목차 토글 (EPUB을 연 적이 있을 때만 다시 펼칠 수 있습니다)."""
         if self.toc_frame.winfo_manager():
             self.hide_toc()
         elif self._chapters:
-            self.var_toc.set(True)
-            self.toc_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 2))
+            self.show_toc(self._chapters)
         else:
             self.var_toc.set(False)
             self.show_save_hint("목차는 전자책(EPUB)을 열 때 사용할 수 있습니다")
