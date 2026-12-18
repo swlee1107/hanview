@@ -22,4 +22,6 @@ jobs:
           python-version: "3.12"
 
       - name: 단위 테스트 실행
+        env:
+          PYTHONIOENCODING: utf-8
         run: python -m unittest test_encoding test_dnd test_autosave test_epub test_save test_toc -v

@@ -13,6 +13,11 @@ import unittest
 # hanview 모듈 임포트
 from hanview import detect_encoding, score_text
 
+# 콘솔/파이프 인코딩이 cp1252 등인 환경(GitHub Actions Windows 러너 등)에서도
+# 아래의 한글 print가 UnicodeEncodeError로 테스트를 죽이지 않게 합니다.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="replace")
+
 SAMPLE_KOREAN_TEXT = """무협 소설 제1장: 강호의 아침
 화산파의 36대 제자 청명은 아침 이슬을 받으며 검을 다듬고 있었다.
 "스승님, 이 검으로 정말 마교를 물리칠 수 있습니까?"
