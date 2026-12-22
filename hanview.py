@@ -42,7 +42,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -1104,8 +1104,8 @@ class HanViewApp(_HanViewTkBase):
         self.autosave_paused = False   # 자동 저장 실패 시 수동 저장 성공까지 중지
         self.file_mtime = None  # 파일을 열었을 때의 mtime (외부 변경 감지용)
         self._save_hint_after_id = None  # 상태바 저장 피드백 지우는 after 예약 ID
-        self.recent_popup = None  # 최근 파일 팝업(열려 있을 때만 생성)
-        self.recent_popup_rows = None
+        self._recent_manager = None  # 최근 파일 목록 편집 대화상자(열려 있을 때만 생성)
+        self._recent_manager_rows = None
 
         self.setup_icon()
         self.setup_ui()
@@ -1215,10 +1215,13 @@ class HanViewApp(_HanViewTkBase):
         self.file_menu.add_command(label="📄 새 파일 (Ctrl+N)", command=self.cmd_new)
         self.file_menu.add_command(label="📂 파일 열기... (Ctrl+O)", command=self.cmd_open)
         
-        # 최근 파일은 일반 위젯 팝업으로 표시한다. Windows 네이티브 메뉴는
-        # 게시 중 마우스 입력을 자체 소비해 항목 위젯에 우클릭 바인딩을 걸어도
-        # 이벤트가 전달되지 않기 때문이다 (show_recent_popup 참고).
-        self.file_menu.add_command(label="🕒 최근 파일", command=self.show_recent_popup)
+        # 최근 파일은 파일 메뉴의 하위 메뉴(cascade)로 표시한다. Windows
+        # 네이티브 메뉴는 게시 중 마우스 입력을 자체 소비해 항목 우클릭이
+        # 전달되지 않으므로(프로브 실측), 개별 삭제는 하위 메뉴 아래의
+        # "목록 편집..." 대화상자에서 제공한다 (show_recent_manager 참고).
+        self.recent_menu = tk.Menu(self.file_menu, tearoff=0)
+        self.file_menu.add_cascade(label="🕒 최근 파일", menu=self.recent_menu)
+        self.update_recent_menu()
         
         self.file_menu.add_separator()
         self.file_menu.add_command(label="💾 저장 (Ctrl+S)", command=self.cmd_save)
@@ -1568,91 +1571,114 @@ class HanViewApp(_HanViewTkBase):
         recents.insert(0, abspath)
         self.config_data["recent_files"] = recents[:10]  # 최대 10개
         self.save_config()
-        self._refresh_recent_popup()
+        self.update_recent_menu()
+        self._refresh_recent_manager()
 
-    def show_recent_popup(self):
-        """최근 파일 목록을 일반 위젯 팝업으로 표시합니다.
+    def update_recent_menu(self):
+        """최근 파일 하위 메뉴를 현재 목록 기준으로 다시 채웁니다.
 
-        네이티브 메뉴 대신 일반 위젯을 쓰는 이유는 항목 우클릭을 지원하기
-        위해서입니다. Windows에서 게시된 네이티브 메뉴는 마우스 입력을
-        자체 소비하므로 메뉴 위젯에 바인딩한 <Button-3>이 전달되지 않지만,
-        일반 위젯은 우클릭 이벤트를 정상적으로 받습니다.
-
-        항목 좌클릭: 파일 열기 / 항목 우클릭: 삭제 메뉴 표시.
+        존재하지 않는 파일 경로는 메뉴에서 숨깁니다(설정에는 남겨 둠).
+        개별 삭제는 네이티브 메뉴에서 우클릭을 받을 수 없으므로(프로브
+        실측) 하위 메뉴의 "목록 편집..." 대화상자에서 제공합니다.
         """
-        self._close_recent_popup()
+        menu = getattr(self, "recent_menu", None)
+        if menu is None:
+            return
+        menu.delete(0, tk.END)
+        recents = [p for p in self.config_data.get("recent_files", [])
+                   if os.path.exists(p)]
+        if not recents:
+            menu.add_command(label="(없음)", state=tk.DISABLED)
+        else:
+            for path in recents:
+                menu.add_command(
+                    label=self._recent_row_label(path),
+                    command=lambda p=path: self.open_file(p))
+        menu.add_separator()
+        menu.add_command(label="🗑️ 목록 편집...",
+                         command=self.show_recent_manager)
+
+    def show_recent_manager(self):
+        """최근 파일 목록 편집 대화상자를 엽니다.
+
+        Windows 네이티브 메뉴(하위 메뉴)는 게시 중 마우스 입력을 자체
+        소비해 항목에 우클릭 바인딩을 걸어도 이벤트가 전달되지 않으므로,
+        개별 삭제는 이 대화상자의 "삭제" 버튼으로 제공합니다. 목록 정리일
+        뿐 파일이나 이어읽기 기록은 지우지 않습니다.
+        """
+        dlg = getattr(self, "_recent_manager", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.lift()
+            dlg.focus_set()
+            return
+
         is_night = self.config_data.get("night_mode", False)
         bg = "#2B2B2B" if is_night else "#FFFFFF"
         fg = "#D4D4D4" if is_night else "#1F1F1F"
-        hover = "#3A3A3A" if is_night else "#E8F0FE"
         muted = "#9E9E9E" if is_night else "#8A8A8A"
-        border = "#666666" if is_night else "#B9B9B9"
-        self._recent_colors = (bg, fg, hover, muted)
+        btn_bg = "#3A3A3A" if is_night else "#F0F0F0"
+        btn_active = "#4A4A4A" if is_night else "#E0E0E0"
 
-        popup = tk.Toplevel(self)
-        self.recent_popup = popup
-        popup.overrideredirect(True)
-        popup.configure(bg=border, padx=1, pady=1)
-        self.recent_popup_rows = tk.Frame(popup, bg=bg)
-        self.recent_popup_rows.pack(fill="both", expand=True)
-        self._rebuild_recent_rows()
+        dlg = tk.Toplevel(self)
+        self._recent_manager = dlg
+        dlg.title("최근 파일 목록 편집")
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        dlg.configure(bg=bg, padx=12, pady=10)
 
-        popup.update_idletasks()
-        # 팝업을 메인 창 좌상단(네이티브 메뉴 드롭다운이 열리던 위치) 안에 표시한다.
-        # overrideredirect 창은 포인터 기준으로 위치를 지정해도 실제 데스크톱에서
-        # (0,0)에 머무르며 메인 창에 가려 보이지 않는 사례가 있어(프로브3 실측)
-        # 메인 창 좌표를 기준으로 둔다.
-        px, py = self.winfo_rootx() + 8, self.winfo_rooty() + 30
-        popup.geometry(f"+{px}+{py}")
-        popup.lift()
+        tk.Label(dlg, text='삭제할 항목의 "삭제" 버튼을 누르세요.\n'
+                 "(목록에서 제거할 뿐 파일은 지워지지 않습니다)",
+                 bg=bg, fg=muted, justify="left", anchor="w",
+                 wraplength=380).pack(fill="x", pady=(0, 8))
 
-        # 팝업 바깥 클릭 시 닫기. 메인 창에 바인딩하면 팝업(자식) 클릭도
-        # 함께 전달되므로, 핸들러에서 팝업 내부 클릭은 무시합니다.
-        popup.bind("<Escape>", lambda e: self._close_recent_popup())
-        self._recent_global_click_id = self.bind(
-            "<Button-1>", self._on_recent_global_click, add="+")
-        popup.bind("<Destroy>", self._on_recent_popup_destroy, add="+")
+        rows = tk.Frame(dlg, bg=bg)
+        rows.pack(fill="both", expand=True)
+        self._recent_manager_rows = rows
+        self._rebuild_recent_manager_rows()
 
-    def _rebuild_recent_rows(self):
-        """팝업 안 항목 행을 현재 최근 목록 기준으로 다시 채웁니다."""
-        rows = self.recent_popup_rows
+        btns = tk.Frame(dlg, bg=bg)
+        btns.pack(fill="x", pady=(10, 0))
+        tk.Button(btns, text="🗑️ 전체 지우기", command=self.clear_recent_files,
+                  bg=btn_bg, fg=fg, activebackground=btn_active,
+                  activeforeground=fg, relief="groove").pack(side="left")
+        tk.Button(btns, text="닫기", command=dlg.destroy,
+                  bg=btn_bg, fg=fg, activebackground=btn_active,
+                  activeforeground=fg, relief="groove",
+                  width=8).pack(side="right")
+
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.bind("<Destroy>", self._on_recent_manager_destroy, add="+")
+
+    def _rebuild_recent_manager_rows(self):
+        """편집 대화상자 안 항목 행을 현재 목록 기준으로 다시 채웁니다."""
+        rows = getattr(self, "_recent_manager_rows", None)
         if rows is None or not rows.winfo_exists():
             return
         for child in rows.winfo_children():
             child.destroy()
-        bg, fg, hover, muted = self._recent_colors
+        is_night = self.config_data.get("night_mode", False)
+        bg = "#2B2B2B" if is_night else "#FFFFFF"
+        fg = "#D4D4D4" if is_night else "#1F1F1F"
+        muted = "#9E9E9E" if is_night else "#8A8A8A"
+        btn_bg = "#3A3A3A" if is_night else "#F0F0F0"
+        btn_active = "#4A4A4A" if is_night else "#E0E0E0"
 
-        recents = [p for p in self.config_data.get("recent_files", [])
-                   if os.path.exists(p)]
+        recents = self.config_data.get("recent_files", [])
         if not recents:
-            empty = tk.Label(rows, text="(없음)", bg=bg, fg=muted,
-                             anchor="w", padx=14, pady=4)
-            empty.pack(fill="x")
-        else:
-            for path in recents:
-                row = tk.Label(rows, text=self._recent_row_label(path),
-                               bg=bg, fg=fg, anchor="w", padx=14, pady=4,
-                               cursor="hand2")
-                row.pack(fill="x")
-                row.bind("<Enter>", lambda e, w=row: w.config(bg=hover))
-                row.bind("<Leave>", lambda e, w=row: w.config(bg=bg))
-                row.bind("<Button-1>",
-                         lambda e, p=path: self._on_recent_row_click(p, e))
-                row.bind("<Button-3>",
-                         lambda e, p=path: self._on_recent_row_right_click(p, e))
-
-        tk.Frame(rows, height=1, bg=muted).pack(fill="x", pady=(2, 0))
-        clear_row = tk.Label(rows, text="🗑️ 최근 파일 목록 전체 지우기",
-                             bg=bg, fg=fg, anchor="w", padx=14, pady=4,
-                             cursor="hand2")
-        clear_row.pack(fill="x")
-        clear_row.bind("<Enter>", lambda e, w=clear_row: w.config(bg=hover))
-        clear_row.bind("<Leave>", lambda e, w=clear_row: w.config(bg=bg))
-        clear_row.bind("<Button-1>", lambda e: self.clear_recent_files())
-
-        hint = tk.Label(rows, text="💡 좌클릭: 열기 · 우클릭: 삭제",
-                        bg=bg, fg=muted, anchor="w", padx=14, pady=4)
-        hint.pack(fill="x")
+            tk.Label(rows, text="최근 파일이 없습니다.", bg=bg, fg=muted,
+                     anchor="w", padx=2, pady=6).pack(fill="x")
+            return
+        for path in recents:
+            row = tk.Frame(rows, bg=bg)
+            row.pack(fill="x", pady=1)
+            tk.Label(row, text=self._recent_row_label(path), bg=bg, fg=fg,
+                     anchor="w", justify="left",
+                     wraplength=380).pack(side="left", fill="x", expand=True)
+            tk.Button(row, text="삭제", width=6, relief="groove",
+                      bg=btn_bg, fg=fg, activebackground=btn_active,
+                      activeforeground=fg,
+                      command=lambda p=path: self.remove_recent_file(p)
+                      ).pack(side="right", padx=(8, 0))
 
     @staticmethod
     def _recent_row_label(path):
@@ -1661,70 +1687,17 @@ class HanViewApp(_HanViewTkBase):
             return path
         return "…" + path[-89:]
 
-    def _refresh_recent_popup(self):
-        """팝업이 열려 있으면 내용을 현재 목록으로 갱신합니다."""
-        popup = getattr(self, "recent_popup", None)
-        if popup is not None and popup.winfo_exists():
-            self._rebuild_recent_rows()
+    def _refresh_recent_manager(self):
+        """편집 대화상자가 열려 있으면 내용을 현재 목록으로 갱신합니다."""
+        dlg = getattr(self, "_recent_manager", None)
+        if dlg is not None and dlg.winfo_exists():
+            self._rebuild_recent_manager_rows()
 
-    def _close_recent_popup(self):
-        self._unbind_recent_popup_global_click()
-        popup = getattr(self, "recent_popup", None)
-        self.recent_popup = None
-        self.recent_popup_rows = None
-        if popup is not None:
-            try:
-                if popup.winfo_exists():
-                    popup.destroy()
-            except tk.TclError:
-                pass
-
-    def _unbind_recent_popup_global_click(self):
-        funcid = getattr(self, "_recent_global_click_id", None)
-        if funcid:
-            try:
-                self.unbind("<Button-1>", funcid)
-            except Exception:
-                pass
-            self._recent_global_click_id = None
-
-    def _on_recent_global_click(self, event):
-        popup = getattr(self, "recent_popup", None)
-        if popup is None or not popup.winfo_exists():
-            return
-        widget = event.widget
-        while widget is not None:
-            if widget is popup:
-                return  # 팝업 내부 클릭은 각 행의 바인딩이 처리
-            widget = getattr(widget, "master", None)
-        self._close_recent_popup()
-
-    def _on_recent_popup_destroy(self, event):
-        # 앱 종료 등으로 팝업이 사라질 때 전역 바인딩만 정리 (재파괴 방지)
-        if event.widget is getattr(self, "recent_popup", None):
-            self._unbind_recent_popup_global_click()
-
-    def _on_recent_row_click(self, path, event):
-        self._close_recent_popup()
-        self.open_file(path)
-
-    def _on_recent_row_right_click(self, path, event):
-        popup = getattr(self, "recent_popup", None)
-        if popup is None or not popup.winfo_exists():
-            return
-        menu = self._build_recent_context_menu(path)
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
-
-    def _build_recent_context_menu(self, path):
-        """항목 우클릭에 표시할 삭제 메뉴를 만듭니다."""
-        popup = getattr(self, "recent_popup")
-        menu = tk.Menu(popup, tearoff=0)
-        menu.add_command(label="🗑️ 목록에서 삭제",
-                         command=lambda: self.remove_recent_file(path))
-        return menu
+    def _on_recent_manager_destroy(self, event):
+        # 대화상자가 닫힐 때 참조만 정리 (자식 위젯의 Destroy는 무시)
+        if event.widget is getattr(self, "_recent_manager", None):
+            self._recent_manager = None
+            self._recent_manager_rows = None
 
     def remove_recent_file(self, filepath):
         """최근 파일 목록에서 지정 파일 하나만 제거합니다.
@@ -1738,12 +1711,14 @@ class HanViewApp(_HanViewTkBase):
             recents.remove(abspath)
             self.config_data["recent_files"] = recents
             self.save_config()
-        self._refresh_recent_popup()
+        self.update_recent_menu()
+        self._refresh_recent_manager()
 
     def clear_recent_files(self):
         self.config_data["recent_files"] = []
         self.save_config()
-        self._refresh_recent_popup()
+        self.update_recent_menu()
+        self._refresh_recent_manager()
 
     # ------------------------------------------------------------------
     # 파일 열기 & 자동 인코딩 감지 & 위치 복원
