@@ -42,7 +42,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -1218,6 +1218,9 @@ class HanViewApp(_HanViewTkBase):
         
         self.recent_menu = tk.Menu(self.file_menu, tearoff=0)
         self.file_menu.add_cascade(label="🕒 최근 파일", menu=self.recent_menu)
+        # 항목 우클릭으로 최근 목록에서 개별 제거. 메뉴 항목 하나하나에는
+        # 이벤트를 걸 수 없으므로 메뉴 위젯에 받아 @x,y 좌표로 항목을 찾습니다.
+        self.recent_menu.bind("<Button-3>", self.on_recent_menu_right_click)
         
         self.file_menu.add_separator()
         self.file_menu.add_command(label="💾 저장 (Ctrl+S)", command=self.cmd_save)
@@ -1582,9 +1585,46 @@ class HanViewApp(_HanViewTkBase):
                     label=path,
                     command=lambda p=path: self.open_file(p)
                 )
-        
+
         self.recent_menu.add_separator()
         self.recent_menu.add_command(label="🗑️ 최근 파일 목록 지우기", command=self.clear_recent_files)
+        self.recent_menu.add_command(
+            label="💡 항목을 우클릭하면 목록에서 제거", state=tk.DISABLED)
+
+    def on_recent_menu_right_click(self, event):
+        """최근 파일 메뉴에서 항목을 우클릭하면 그 항목만 목록에서 제거합니다.
+
+        메뉴 항목에는 개별 바인딩이 불가능해 메뉴 위젯에 우클릭을 받고
+        @x,y 좌표로 항목을 찾습니다. 파일 경로가 라벨인 항목만 대상이며
+        구분선·안내·전체 지우기 항목과 메뉴 밖 좌표는 무시합니다.
+        """
+        try:
+            index = self.recent_menu.index(f"@{event.x},{event.y}")
+        except tk.TclError:
+            return
+        if index is None:
+            return
+        try:
+            label = self.recent_menu.entrycget(index, "label")
+        except tk.TclError:
+            return  # 구분선처럼 라벨이 없는 항목
+        if label not in self.config_data.get("recent_files", []):
+            return
+        self.remove_recent_file(label)
+
+    def remove_recent_file(self, filepath):
+        """최근 파일 목록에서 지정 파일 하나만 제거합니다.
+
+        파일이나 이어읽기 기록은 지우지 않습니다. 목록 정리일 뿐이라 파일을
+        다시 열면 목록에 자연스럽게 돌아옵니다.
+        """
+        recents = self.config_data.get("recent_files", [])
+        abspath = os.path.abspath(filepath)
+        if abspath in recents:
+            recents.remove(abspath)
+            self.config_data["recent_files"] = recents
+            self.save_config()
+        self.update_recent_menu()
 
     def clear_recent_files(self):
         self.config_data["recent_files"] = []
