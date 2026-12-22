@@ -42,7 +42,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -1598,12 +1598,13 @@ class HanViewApp(_HanViewTkBase):
         self._rebuild_recent_rows()
 
         popup.update_idletasks()
-        w, h = popup.winfo_reqwidth(), popup.winfo_reqheight()
-        x, y = popup.winfo_pointerxy()
-        x = min(max(0, x), popup.winfo_screenwidth() - w)
-        y = min(max(0, y), popup.winfo_screenheight() - h)
-        popup.geometry(f"+{x}+{y}")
-        popup.attributes("-topmost", True)
+        # 팝업을 메인 창 좌상단(네이티브 메뉴 드롭다운이 열리던 위치) 안에 표시한다.
+        # overrideredirect 창은 포인터 기준으로 위치를 지정해도 실제 데스크톱에서
+        # (0,0)에 머무르며 메인 창에 가려 보이지 않는 사례가 있어(프로브3 실측)
+        # 메인 창 좌표를 기준으로 둔다.
+        px, py = self.winfo_rootx() + 8, self.winfo_rooty() + 30
+        popup.geometry(f"+{px}+{py}")
+        popup.lift()
 
         # 팝업 바깥 클릭 시 닫기. 메인 창에 바인딩하면 팝업(자식) 클릭도
         # 함께 전달되므로, 핸들러에서 팝업 내부 클릭은 무시합니다.
