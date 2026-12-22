@@ -42,7 +42,7 @@ except ImportError:
 
 APP_NAME = "hanview"
 APP_TITLE = "한글 텍스트 뷰어 (hanview)"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 # 지원하는 한글 인코딩 목록
 ENCODINGS = [
@@ -1795,8 +1795,19 @@ class HanViewApp(_HanViewTkBase):
         index = f"{line}.0"
         # 읽기 전용 상태에서도 커서 이동/화면 스크롤은 가능합니다.
         self.editor.mark_set(tk.INSERT, index)
-        self.editor.see(index)
+        # see()는 점프 대상 줄을 화면 '하단' 가장자리에 두므로 화면 대부분이
+        # 앞 장의 꼬리로 채워지고 @2,2 기준 하이라이트도 앞 장을 가리켜
+        # 클릭한 항목과 두 줄이 밝아집니다. yview로 장의 시작을 화면 상단에
+        # 배치해 클릭한 장의 첫 줄부터 보이게 합니다.
+        self.editor.yview(index)
         self.update_status_position()
+        # 마지막 장처럼 본문이 화면보다 짧아 yview가 상단 배치에 못 미치는
+        # 경우를 대비해 클릭한 항목을 곧바로 현재 장으로 지정합니다.
+        self._set_toc_current(selection[0])
+        self.toc_tree.see(selection[0])
+        # 선택 강조를 지워 하이라이트가 "current" 태그 한 줄만 남게 합니다.
+        # (선택색과 현재 장 색이 같아 두 줄이 밝아 보이는 문제를 막습니다.)
+        self._clear_toc_selection()
 
     # ------------------------------------------------------------------
     # 목차 탐색: 현재 장 하이라이트 & 장 이동
@@ -1805,6 +1816,27 @@ class HanViewApp(_HanViewTkBase):
         """본문 스크롤 상태를 스크롤바에 반영하고 현재 장 하이라이트를 갱신합니다."""
         self.scrollbar.set(first, last)
         self.update_toc_highlight()
+
+    def _set_toc_current(self, iid):
+        """현재 장 하이라이트를 iid 항목으로 옮깁니다 (태그는 한 줄에만)."""
+        if iid == self._toc_current_iid:
+            return
+        if self._toc_current_iid is not None:
+            self.toc_tree.item(self._toc_current_iid, tags=())
+        if iid is not None:
+            self.toc_tree.item(iid, tags=("current",))
+        self._toc_current_iid = iid
+
+    def _clear_toc_selection(self):
+        """목차의 선택(selection) 강조를 지웁니다.
+
+        선택 강조와 현재 장 태그 색이 같아 두 줄이 밝아 보이는 것을 막기
+        위함입니다. selection_remove는 <<TreeviewSelect>>를 다시 발생시키지만
+        on_toc_select는 빈 선택일 때 조용히 반환하므로 재귀하지 않습니다.
+        """
+        selection = self.toc_tree.selection()
+        if selection:
+            self.toc_tree.selection_remove(*selection)
 
     def update_toc_highlight(self):
         """읽고 있는 위치(화면 상단 줄)가 속한 장을 목차에서 밝게 표시합니다."""
@@ -1820,19 +1852,23 @@ class HanViewApp(_HanViewTkBase):
         iid = self._toc_iids[idx] if idx is not None else None
         if iid == self._toc_current_iid:
             return
-        if self._toc_current_iid is not None:
-            self.toc_tree.item(self._toc_current_iid, tags=())
+        self._set_toc_current(iid)
         if iid is not None:
-            self.toc_tree.item(iid, tags=("current",))
             self.toc_tree.see(iid)
-        self._toc_current_iid = iid
+        # 장이 바뀌었는데 선택 강조가 남아 있으면 두 줄이 밝아지므로 지웁니다.
+        self._clear_toc_selection()
 
     def goto_chapter_line(self, line):
         """지정 줄(장 시작)로 커서와 화면을 이동합니다."""
         index = f"{line}.0"
         self.editor.mark_set(tk.INSERT, index)
-        self.editor.see(index)
+        # see() 대신 yview로 장 시작을 화면 상단에 둡니다 — 장 제목부터
+        # 읽히고, @2,2 기준 하이라이트가 이동한 장을 바로 가리킵니다.
+        self.editor.yview(index)
         self.update_status_position()
+        # 화면 배치가 끝난 뒤 하이라이트를 다시 맞춥니다 (창이 아직
+        # 매핑되기 전의 이동이라 @2,2가 부정확할 수 있습니다).
+        self.after_idle(self.update_toc_highlight)
 
     def goto_next_chapter(self):
         """다음 장의 시작으로 이동합니다 (Ctrl+PgDn)."""
@@ -1898,11 +1934,16 @@ class HanViewApp(_HanViewTkBase):
         # 해당 위치로 이동
         try:
             self.editor.mark_set(tk.INSERT, saved_index)
-            self.editor.see(saved_index)
+            # 이어읽는 줄을 화면 상단에 배치합니다 (see()는 대상을 하단
+            # 가장자리에 두므로 하이라이트가 앞 장을 가리킬 수 있습니다).
+            self.editor.yview(saved_index)
             pct = int(ratio * 100)
             self.lbl_pos.config(text=f"{line}줄, 1열 | {pct}% (이어서 읽는 중)")
         except Exception:
             self.editor.see("1.0")
+        # 창 매핑·배치가 끝난 뒤 하이라이트를 다시 맞춥니다 (이동 직후의
+        # @2,2는 부정확할 수 있습니다).
+        self.after_idle(self.update_toc_highlight)
 
     def save_current_position(self):
         if not self.current_filepath:

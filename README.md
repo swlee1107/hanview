@@ -163,7 +163,7 @@ Ran 8 tests in 0.116s - OK
 
 ```bash
 # 새 버전 릴리스 절차
-git tag v1.5.0
-git push origin v1.5.0
+git tag v1.5.1
+git push origin v1.5.1
 # → Actions에서 테스트 → exe 빌드 → Releases 페이지에 hanview.exe 업로드
 ```
